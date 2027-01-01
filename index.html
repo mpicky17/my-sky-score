@@ -1,0 +1,446 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>Sky Score</title>
+  <link rel="manifest" href="./manifest.json" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Sky Score" />
+  <link rel="apple-touch-icon" href="./icon-192.png" />
+  <meta name="theme-color" content="#0b1530" />
+  <style>
+    :root {
+      --bg: #0b1530; --card: #14224a; --card2: #1b2d5e; --ink: #eef2ff; --muted: #9aa8d1; --line: #2a3b6e;
+      --green: #22c55e; --yellow: #eab308; --red: #ef4444; --accent: #93c5fd;
+    }
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    html { -webkit-text-size-adjust: 100%; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--ink); min-height: 100vh; }
+    button { font: inherit; color: inherit; touch-action: manipulation; -webkit-tap-highlight-color: transparent; cursor: pointer; background: none; border: 0; }
+
+    .top { position: sticky; top: 0; z-index: 10; background: var(--bg); padding: calc(env(safe-area-inset-top) + 10px) 14px 8px;
+      display: flex; align-items: center; gap: 10px; border-bottom: 1px solid var(--line); }
+    .top h1 { font-size: 1.15rem; font-weight: 800; letter-spacing: .01em; }
+    .top .sub { font-size: .75rem; color: var(--muted); margin-left: auto; text-align: right; line-height: 1.3; }
+    .iconbtn { font-size: 1.25rem; padding: 4px 6px; border-radius: 8px; }
+    .iconbtn:active { background: var(--card); }
+
+    main { max-width: 560px; margin: 0 auto; padding: 12px 12px calc(env(safe-area-inset-bottom) + 40px); }
+    .card { background: var(--card); border-radius: 14px; padding: 12px; margin-bottom: 12px; }
+    .card h2 { font-size: .72rem; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin-bottom: 8px; }
+
+    .tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 12px; }
+    .tile { background: var(--card); border-radius: 16px; padding: 12px 12px 10px; text-align: left; border: 2px solid transparent; }
+    .tile:active { transform: scale(.98); }
+    .tile .lbl { font-size: .8rem; color: var(--muted); font-weight: 600; }
+    .tile .big { font-size: 3.4rem; font-weight: 900; line-height: 1; margin: 4px 0 2px; }
+    .tile .big small { font-size: 1rem; font-weight: 600; color: var(--muted); }
+    .tile .win { font-size: .82rem; font-weight: 600; }
+    .tile .next { font-size: .75rem; color: var(--muted); margin-top: 6px; line-height: 1.3; }
+    .tile .tap { font-size: .68rem; color: var(--accent); margin-top: 6px; }
+    .c-green { color: var(--green); } .c-yellow { color: var(--yellow); } .c-red { color: var(--red); }
+    .b-green { border-color: var(--green); } .b-yellow { border-color: var(--yellow); } .b-red { border-color: var(--red); }
+    .bg-green { background: var(--green); color: #062b12; } .bg-yellow { background: var(--yellow); color: #2b2003; } .bg-red { background: var(--red); color: #fff; }
+    .bg-none { background: #26345f; color: var(--muted); }
+
+    .strip-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; padding-bottom: 4px; }
+    .strip { display: grid; grid-auto-flow: column; grid-auto-columns: 30px; gap: 2px; grid-template-rows: 16px 28px 28px; }
+    .strip .hl { font-size: .62rem; color: var(--muted); text-align: center; white-space: nowrap; }
+    .strip .hl.day { color: var(--ink); font-weight: 700; }
+    .strip .cell { border-radius: 5px; font-size: .78rem; font-weight: 800; display: flex; align-items: center; justify-content: center; }
+    .strip .cell.day { opacity: .35; }
+    .strip .cell.now { outline: 2px solid #fff; outline-offset: -2px; }
+    .strip-legend { display: flex; gap: 12px; font-size: .7rem; color: var(--muted); margin-top: 6px; }
+    .rowlbl { display: grid; grid-template-rows: 16px 28px 28px; gap: 2px; font-size: .62rem; color: var(--muted); padding-right: 4px; }
+    .rowlbl div { display: flex; align-items: center; }
+    .strip-outer { display: flex; }
+
+    .targets { display: grid; gap: 6px; }
+    .trow { display: grid; grid-template-columns: 78px 1fr auto; align-items: center; gap: 8px; font-size: .88rem; }
+    .trow .nm { font-weight: 700; }
+    .trow .info { color: var(--muted); font-size: .78rem; }
+    .stars { font-size: .9rem; letter-spacing: 1px; white-space: nowrap; }
+    .trow.off { opacity: .45; }
+
+    .banner { background: #3b2a06; color: #fde68a; border-radius: 10px; padding: 10px 12px; font-size: .82rem; margin-bottom: 12px; }
+    .btn { background: var(--accent); color: #0b1530; font-weight: 700; border-radius: 10px; padding: 10px 14px; }
+    .btn.sec { background: var(--card2); color: var(--ink); }
+    .muted { color: var(--muted); font-size: .8rem; }
+    .foot { text-align: center; color: var(--muted); font-size: .72rem; margin-top: 8px; line-height: 1.5; }
+
+    /* Overlay sheets */
+    .sheet { position: fixed; inset: 0; background: var(--bg); z-index: 50; overflow-y: auto; display: none; }
+    .sheet.open { display: block; }
+    .sheet main { padding-top: 8px; }
+    .seg { display: grid; grid-template-columns: 1fr 1fr; background: var(--card); border-radius: 10px; padding: 3px; margin-bottom: 12px; }
+    .seg button { padding: 8px; border-radius: 8px; font-weight: 700; font-size: .9rem; color: var(--muted); }
+    .seg button.on { background: var(--card2); color: var(--ink); }
+    .dhead { display: flex; align-items: center; gap: 14px; margin-bottom: 12px; }
+    .dhead .sc { width: 70px; height: 70px; border-radius: 16px; font-size: 2.4rem; font-weight: 900; display: flex; align-items: center; justify-content: center; }
+    .dhead .t { font-size: 1.05rem; font-weight: 700; }
+    .dhead .s { font-size: .8rem; color: var(--muted); margin-top: 2px; }
+    .factor { padding: 8px 0; border-bottom: 1px solid var(--line); }
+    .factor:last-child { border-bottom: 0; }
+    .factor .r1 { display: flex; justify-content: space-between; gap: 8px; font-size: .9rem; }
+    .factor .r1 b { font-weight: 700; }
+    .factor .bar { height: 6px; background: #26345f; border-radius: 3px; margin: 5px 0 4px; overflow: hidden; }
+    .factor .bar i { display: block; height: 100%; border-radius: 3px; }
+    .factor .note { font-size: .75rem; color: var(--muted); }
+    table.models { width: 100%; border-collapse: collapse; font-size: .74rem; }
+    table.models th, table.models td { padding: 4px 3px; text-align: center; border-bottom: 1px solid var(--line); }
+    table.models th { color: var(--muted); font-weight: 600; }
+    table.models td.hsel { background: var(--card2); }
+    table.models td:first-child, table.models th:first-child { text-align: left; }
+    .lyr { color: var(--muted); font-size: .64rem; display: block; }
+    .obs { font-size: .82rem; padding: 6px 0; border-bottom: 1px solid var(--line); }
+    .obs:last-child { border-bottom: 0; }
+    .field { display: grid; gap: 4px; margin-bottom: 10px; font-size: .85rem; }
+    .field input { background: var(--card2); color: var(--ink); border: 1px solid var(--line); border-radius: 8px; padding: 9px 10px; font: inherit; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; }
+  </style>
+</head>
+<body>
+  <header class="top">
+    <h1>🪐 Sky Score</h1>
+    <div class="sub" id="top-sub"></div>
+    <button class="iconbtn" id="btn-refresh" aria-label="Refresh">⟳</button>
+    <button class="iconbtn" id="btn-settings" aria-label="Settings">⚙︎</button>
+  </header>
+
+  <main id="home"></main>
+
+  <div class="sheet" id="detail">
+    <header class="top"><button class="iconbtn" id="detail-back">‹ Back</button><h1 id="detail-title">Details</h1></header>
+    <main id="detail-body"></main>
+  </div>
+
+  <div class="sheet" id="settings">
+    <header class="top"><button class="iconbtn" id="settings-back">‹ Back</button><h1>Settings</h1></header>
+    <main id="settings-body"></main>
+  </div>
+
+  <script src="./vendor/astronomy.browser.min.js"></script>
+  <script src="./score.js"></script>
+  <script>
+  'use strict';
+  const APP_VERSION = 'sky-score-v1';
+  const S = window.SkyScore;
+
+  // ---------- IndexedDB key-value store (shared github.io localStorage is full) ----------
+  const DB = (() => {
+    let dbp = null;
+    const open = () => dbp || (dbp = new Promise((res, rej) => {
+      const r = indexedDB.open('sky-score', 1);
+      r.onupgradeneeded = () => r.result.createObjectStore('kv');
+      r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+    }));
+    const tx = async (mode, fn) => { const db = await open(); return new Promise((res, rej) => {
+      const t = db.transaction('kv', mode); const st = t.objectStore('kv'); const req = fn(st);
+      t.oncomplete = () => res(req && req.result); t.onerror = () => rej(t.error); }); };
+    return {
+      get: k => tx('readonly', st => st.get(k)),
+      set: (k, v) => tx('readwrite', st => st.put(v, k)),
+      del: k => tx('readwrite', st => st.delete(k)),
+      clear: () => tx('readwrite', st => st.clear()),
+    };
+  })();
+
+  const state = { loc: null, settings: { threshold: 6 }, data: null, hours: null, error: null, loading: false,
+    detail: { ts: null, mode: 'eyepiece' } };
+
+  // ---------- formatting ----------
+  const $ = id => document.getElementById(id);
+  const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const hourLabel = ts => new Date(ts * 1000).toLocaleTimeString([], { hour: 'numeric' }).replace(':00', '').replace(' ', '').toLowerCase();
+  const timeLabel = ts => new Date(ts * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const dayLabel = ts => new Date(ts * 1000).toLocaleDateString([], { weekday: 'short' });
+  // "tonight 2am" for after-midnight hours of the coming night; otherwise today / tomorrow / weekday.
+  const dayHour = ts => { const d = new Date(ts * 1000), today = new Date();
+    const same = d.toDateString() === today.toDateString();
+    const tmr = new Date(today.getTime() + 864e5).toDateString() === d.toDateString();
+    const tonight = (same && d.getHours() >= 17) || (tmr && d.getHours() < 8 && today.getHours() >= 8);
+    return (tonight ? 'tonight' : same ? 'today' : tmr ? 'tomorrow' : dayLabel(ts)) + ' ' + hourLabel(ts); };
+  const ago = ms => { const m = Math.round((Date.now() - ms) / 60000); return m < 1 ? 'just now' : m < 60 ? m + ' min ago' : Math.round(m / 60) + ' h ago'; };
+  const nowTs = () => Math.floor(Date.now() / 1000);
+  const compass = az => ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'][Math.round(az / 45) % 8];
+
+  // ---------- data fetching ----------
+  function omUrl(lat, lon) {
+    const p = new URLSearchParams({
+      latitude: lat.toFixed(2), longitude: lon.toFixed(2),
+      hourly: S.HOURLY_VARS.join(','), models: S.MODELS.map(m => m.id).join(','),
+      timezone: 'auto', timeformat: 'unixtime', forecast_days: '3', past_hours: '2',
+      temperature_unit: 'fahrenheit', wind_speed_unit: 'mph',
+    });
+    return 'https://api.open-meteo.com/v1/forecast?' + p;
+  }
+  async function getJSON(url, headers) {
+    const r = await fetch(url, { headers: headers || {} });
+    if (!r.ok) throw new Error(url.split('/')[2] + ' ' + r.status);
+    return r.json();
+  }
+  // NWS durations like PT1H, PT4H, P1DT2H → hours.
+  function isoHours(d) { const m = /P(?:(\d+)D)?(?:T(?:(\d+)H)?)?/.exec(d) || []; return (+(m[1] || 0)) * 24 + (+(m[2] || 0)) || 1; }
+  async function fetchNws(lat, lon) {
+    const H = { Accept: 'application/geo+json' };
+    const key = 'nwspoint:' + lat.toFixed(2) + ',' + lon.toFixed(2);
+    let pt = await DB.get(key);
+    if (!pt) {
+      const p = await getJSON(`https://api.weather.gov/points/${lat.toFixed(2)},${lon.toFixed(2)}`, H);
+      pt = { grid: p.properties.forecastGridData, stations: p.properties.observationStations };
+      await DB.set(key, pt);
+    }
+    const out = { sky: {}, obs: [] };
+    const [grid, st] = await Promise.allSettled([getJSON(pt.grid, H), getJSON(pt.stations, H)]);
+    if (grid.status === 'fulfilled') {
+      for (const v of grid.value.properties.skyCover.values) {
+        const [start, dur] = v.validTime.split('/');
+        const t0 = Math.floor(Date.parse(start) / 1000);
+        for (let k = 0; k < isoHours(dur); k++) out.sky[t0 + k * 3600] = v.value;
+      }
+    }
+    if (st.status === 'fulfilled') {
+      const list = st.value.features.slice(0, 3);
+      const obs = await Promise.allSettled(list.map(f => getJSON(f.id + '/observations/latest', H)));
+      obs.forEach((o, i) => {
+        if (o.status !== 'fulfilled') return;
+        const p = o.value.properties;
+        out.obs.push({
+          id: list[i].properties.stationIdentifier, name: list[i].properties.name,
+          time: p.timestamp, text: p.textDescription,
+          layers: (p.cloudLayers || []).map(l => l.amount + (l.base && l.base.value != null ? '@' + Math.round(l.base.value * 3.281 / 100) * 100 + 'ft' : '')).join(', '),
+          tempF: p.temperature && p.temperature.value != null ? Math.round(p.temperature.value * 9 / 5 + 32) : null,
+        });
+      });
+    }
+    return out;
+  }
+
+  async function refresh() {
+    if (!state.loc || state.loading) return;
+    state.loading = true; state.error = null; render();
+    try {
+      const { lat, lon } = state.loc;
+      const [om, nws] = await Promise.allSettled([getJSON(omUrl(lat, lon)), fetchNws(lat, lon)]);
+      if (om.status !== 'fulfilled') throw om.reason;
+      state.data = { om: om.value, nws: nws.status === 'fulfilled' ? nws.value : null, fetchedAt: Date.now(),
+        nwsError: nws.status === 'rejected' ? String(nws.reason && nws.reason.message || nws.reason) : null };
+      await DB.set('lastData', state.data);
+      compute();
+    } catch (e) {
+      state.error = 'Could not update: ' + (e && e.message || e) + (state.data ? ' — showing data from ' + ago(state.data.fetchedAt) : '');
+    }
+    state.loading = false; render();
+  }
+
+  function compute() {
+    if (!state.data || !state.loc) return;
+    const { om, nws } = state.data;
+    const hrs = S.buildHours(om, nws && nws.sky);
+    S.addAstro(hrs, window.Astronomy, state.loc.lat, state.loc.lon, om.elevation || 0);
+    S.scoreAll(hrs);
+    state.hours = hrs;
+  }
+
+  // ---------- location ----------
+  function locate() {
+    return new Promise((res, rej) => {
+      if (!navigator.geolocation) return rej(new Error('Location not available on this device'));
+      navigator.geolocation.getCurrentPosition(p => {
+        // Round to 0.01° (~1 km); only the rounded value is stored or sent anywhere.
+        res({ lat: Math.round(p.coords.latitude * 100) / 100, lon: Math.round(p.coords.longitude * 100) / 100, src: 'gps' });
+      }, e => rej(new Error(e.message || 'Location permission denied')), { enableHighAccuracy: false, timeout: 15000, maximumAge: 3600e3 });
+    });
+  }
+  async function setLoc(loc) { state.loc = loc; await DB.set('loc', loc); await DB.del('lastData'); state.data = null; state.hours = null; await refresh(); }
+
+  // ---------- rendering: home ----------
+  function render() {
+    const home = $('home');
+    $('top-sub').innerHTML = state.loading ? 'Updating…' : state.data ? 'Updated ' + ago(state.data.fetchedAt) : '';
+    if (!state.loc) {
+      home.innerHTML = `<div class="card"><h2>Welcome</h2>
+        <p style="margin-bottom:10px">Sky Score rates tonight for your telescope, for the eyepiece and the camera.</p>
+        <p class="muted" style="margin-bottom:12px">It needs your approximate location. It's rounded to about 1 km and kept on this phone only.</p>
+        <button class="btn" id="btn-locate">Use my location</button>
+        <p class="muted" style="margin-top:10px">Or enter coordinates in ⚙︎ Settings.</p><p class="muted" id="loc-err" style="margin-top:6px;color:var(--red)"></p></div>`;
+      $('btn-locate').onclick = async () => { try { await setLoc(await locate()); } catch (e) { $('loc-err').textContent = e.message; } };
+      return;
+    }
+    if (!state.hours) {
+      home.innerHTML = (state.error ? `<div class="banner">${esc(state.error)}</div>` : '') + `<div class="card muted">Loading forecast…</div>`;
+      return;
+    }
+    const now = nowTs(), thr = state.settings.threshold;
+    const startHour = now - (now % 3600);
+    const hrs = state.hours.filter(h => h.ts >= startHour && h.ts < startHour + 48 * 3600);
+    let html = state.error ? `<div class="banner">${esc(state.error)}</div>` : '';
+    html += '<div class="tiles">' + ['eyepiece', 'camera'].map(mode => tileHtml(mode, now, thr)).join('') + '</div>';
+    html += stripHtml(hrs, now);
+    html += targetsHtml(now);
+    const loc = state.loc;
+    html += `<div class="foot">${loc.lat.toFixed(2)}, ${loc.lon.toFixed(2)} (approx) · ${esc(APP_VERSION)}<br>Open-Meteo (HRRR, ECMWF, GFS, GEM, ICON, NBM) · NWS</div>`;
+    home.innerHTML = html;
+    home.querySelectorAll('[data-hour]').forEach(el => el.onclick = () => openDetail(+el.dataset.hour, el.dataset.mode || 'eyepiece'));
+  }
+
+  function tileHtml(mode, now, thr) {
+    const ns = S.nightSummary(state.hours, now, mode);
+    const ng = S.nextGood(state.hours, now, mode, thr);
+    const name = mode === 'eyepiece' ? '👁 Eyepiece' : '📷 Camera';
+    if (!ns) return `<div class="tile"><div class="lbl">${name}</div><div class="big">–</div></div>`;
+    const inNight = ns.night[0].ts <= now;
+    const win = `${inNight ? 'Tonight' : 'Tonight'} best ${hourLabel(ns.startTs)}–${hourLabel(ns.endTs)}`;
+    const next = ng ? (ng.ts <= now ? `Good now (${ng[mode].score})` : `Next ${thr}+: ${dayHour(ng.ts)} (${ng[mode].score})`) : `No ${thr}+ hour in the next 2 days`;
+    return `<button class="tile b-${ns.color}" data-hour="${ns.bestHour.ts}" data-mode="${mode}">
+      <div class="lbl">${name}</div>
+      <div class="big c-${ns.color}">${ns.score}<small>/10</small></div>
+      <div class="win">${win}</div>
+      <div class="next">${next}</div>
+      <div class="tap">Tap for details ›</div></button>`;
+  }
+
+  function stripHtml(hrs, now) {
+    let heads = '', eye = '', cam = '';
+    const curHour = now - (now % 3600);
+    hrs.forEach((h, i) => {
+      const d = new Date(h.ts * 1000), hr = d.getHours();
+      const isDay = h.sunAlt > -6;
+      const lbl = hr === 0 ? dayLabel(h.ts) : (i === 0 || hr % 3 === 0) ? hourLabel(h.ts) : '';
+      heads += `<div class="hl${hr === 0 ? ' day' : ''}" style="grid-column:${i + 1};grid-row:1">${lbl}</div>`;
+      for (const [mode, row] of [['eyepiece', 2], ['camera', 3]]) {
+        const s = h[mode];
+        const cls = `cell bg-${s.color}${isDay ? ' day' : ''}${h.ts === curHour ? ' now' : ''}`;
+        const cell = `<button class="${cls}" style="grid-column:${i + 1};grid-row:${row}" data-hour="${h.ts}" data-mode="${mode}" aria-label="${dayHour(h.ts)} ${mode} ${s.score}">${s.score}</button>`;
+        if (mode === 'eyepiece') eye += cell; else cam += cell;
+      }
+    });
+    return `<div class="card"><h2>Next 48 hours (tap an hour)</h2>
+      <div class="strip-outer"><div class="rowlbl"><div></div><div>👁</div><div>📷</div></div>
+      <div class="strip-wrap"><div class="strip">${heads}${eye}${cam}</div></div></div>
+      <div class="strip-legend"><span><b class="c-green">■</b> 7–10 good</span><span><b class="c-yellow">■</b> 4–6 fair</span><span><b class="c-red">■</b> 1–3 poor</span><span>faded = daylight/twilight</span></div></div>`;
+  }
+
+  function targetsHtml(now) {
+    const list = S.targetRatings(state.hours, now);
+    const rows = list.map(t => {
+      let info, stars;
+      if (!t.up) { info = 'Not up tonight'; stars = ''; }
+      else if (t.clouded) { info = 'Up, but clouded out'; stars = '<span class="c-red">☁︎</span>'; }
+      else {
+        const hr = state.hours.find(h => h.ts === t.bestTs);
+        info = `Best ${hourLabel(t.bestTs)} · ${Math.round(t.bestAlt)}° ${compass(hr.targets[t.body].az)}`;
+        stars = `<span class="c-${t.stars === 3 ? 'green' : t.stars === 2 ? 'yellow' : 'red'}">${'★'.repeat(t.stars)}${'☆'.repeat(3 - t.stars)}</span>`;
+      }
+      if (t.body === 'Moon' && t.moonIllum != null) info += ` · ${t.moonIllum}% lit`;
+      const faint = (t.body === 'Uranus' || t.body === 'Neptune') ? ' <span class="muted">(faint)</span>' : '';
+      return `<div class="trow${t.up ? '' : ' off'}"><span class="nm">${t.body}${faint}</span><span class="info">${info}</span><span class="stars">${stars}</span></div>`;
+    }).join('');
+    return `<div class="card"><h2>What's up tonight</h2><div class="targets">${rows}</div></div>`;
+  }
+
+  // ---------- rendering: detail ----------
+  function openDetail(ts, mode) { state.detail = { ts, mode }; renderDetail(); $('detail').classList.add('open'); $('detail').scrollTop = 0; }
+  function renderDetail() {
+    const { ts, mode } = state.detail;
+    const i = state.hours.findIndex(h => h.ts === ts);
+    const h = state.hours[i]; if (!h) return;
+    const s = h[mode];
+    $('detail-title').textContent = dayHour(ts);
+    let html = `<div class="seg"><button data-m="eyepiece" class="${mode === 'eyepiece' ? 'on' : ''}">👁 Eyepiece ${h.eyepiece.score}</button>
+      <button data-m="camera" class="${mode === 'camera' ? 'on' : ''}">📷 Camera ${h.camera.score}</button></div>`;
+    html += `<div class="dhead"><div class="sc bg-${s.color}">${s.score}</div><div><div class="t">${dayHour(ts)}</div>
+      <div class="s">${s.bestTarget ? 'Best target: ' + s.bestTarget + ' ' + Math.round(h.targets[s.bestTarget].alt) + '°' : 'No bright target up'} · confidence ${s.confidence}</div></div></div>`;
+    html += '<div class="card"><h2>What set the score</h2>' + s.factors.map(f => {
+      const pct = Math.round(f.factor * 100), col = f.factor >= 0.85 ? 'var(--green)' : f.factor >= 0.6 ? 'var(--yellow)' : 'var(--red)';
+      return `<div class="factor"><div class="r1"><b>${esc(f.label)}</b><span>${esc(f.value)}</span></div>
+        <div class="bar"><i style="width:${pct}%;background:${col}"></i></div><div class="note">${esc(f.note)} · ×${f.factor.toFixed(2)}</div></div>`;
+    }).join('') + `<p class="muted" style="margin-top:8px">Score = 1 + 9 × (product of the factors), rounded.</p></div>`;
+
+    // Model table around the selected hour
+    const from = Math.max(0, i - 2), to = Math.min(state.hours.length, i + 4), cols = state.hours.slice(from, to);
+    const names = [...new Set(cols.flatMap(c => c.models.map(m => m.name)))];
+    html += `<div class="card"><h2>Cloud by model (% total, L/M/H layers)</h2><div style="overflow-x:auto"><table class="models"><tr><th></th>${cols.map(c => `<th>${hourLabel(c.ts)}</th>`).join('')}</tr>`;
+    for (const n of names) {
+      html += `<tr><td>${n}</td>` + cols.map(c => {
+        const m = c.models.find(x => x.name === n);
+        const cell = !m ? '–' : `${Math.round(m.total)}${m.low != null ? `<span class="lyr">${Math.round(m.low)}/${Math.round(m.mid)}/${Math.round(m.high)}</span>` : ''}`;
+        return `<td class="${c.ts === ts ? 'hsel' : ''}">${cell}</td>`;
+      }).join('') + '</tr>';
+    }
+    html += `</table></div><p class="muted" style="margin-top:6px">Low cloud blocks planets; thin high cloud (cirrus) dims them. GFS is hidden while HRRR has data (it repeats HRRR).</p></div>`;
+
+    // Current station reports
+    const nws = state.data && state.data.nws;
+    if (nws && nws.obs.length) {
+      html += `<div class="card"><h2>Reported now (NWS stations)</h2>` + nws.obs.map(o =>
+        `<div class="obs"><b>${esc(o.id)}</b> ${esc(o.text || '—')}${o.tempF != null ? ' · ' + o.tempF + '°F' : ''}<br><span class="muted">${esc(o.name)} · ${esc(o.layers || 'no cloud layers reported')} · ${o.time ? timeLabel(Date.parse(o.time) / 1000) : ''}</span></div>`).join('') +
+        `<p class="muted" style="margin-top:6px">Automated stations only see cloud below ~12,000 ft — "clear" can hide thin cirrus. Look up to check.</p></div>`;
+    } else if (state.data && state.data.nwsError) {
+      html += `<div class="card muted">NWS unavailable: ${esc(state.data.nwsError)}</div>`;
+    }
+    $('detail-body').innerHTML = html;
+    $('detail-body').querySelectorAll('[data-m]').forEach(b => b.onclick = () => { state.detail.mode = b.dataset.m; renderDetail(); });
+  }
+
+  // ---------- settings ----------
+  function renderSettings() {
+    const l = state.loc;
+    $('settings-body').innerHTML = `
+      <div class="card"><h2>Location</h2>
+        <p class="muted" style="margin-bottom:10px">${l ? `${l.lat.toFixed(2)}, ${l.lon.toFixed(2)} (${l.src === 'gps' ? 'from GPS' : 'entered'}, rounded ~1 km)` : 'Not set'}</p>
+        <div class="row" style="margin-bottom:12px"><button class="btn" id="set-gps">Use my location</button></div>
+        <div class="field"><label>Latitude</label><input id="set-lat" inputmode="decimal" placeholder="e.g. 40.71"></div>
+        <div class="field"><label>Longitude (west is negative)</label><input id="set-lon" inputmode="decimal" placeholder="e.g. -74.01"></div>
+        <button class="btn sec" id="set-manual">Save coordinates</button>
+        <p class="muted" id="set-msg" style="margin-top:8px"></p></div>
+      <div class="card"><h2>Good-hour threshold</h2>
+        <div class="field"><label>"Next good hour" means a score of at least:</label><input id="set-thr" type="number" min="2" max="10" value="${state.settings.threshold}"></div>
+        <button class="btn sec" id="set-thr-save">Save</button></div>
+      <div class="card"><h2>Data</h2><button class="btn sec" id="set-clear">Clear saved data</button>
+        <p class="muted" style="margin-top:8px">Removes the saved location and forecast from this phone.</p></div>
+      <div class="foot">${APP_VERSION}</div>`;
+    const msg = t => $('set-msg').textContent = t;
+    $('set-gps').onclick = async () => { msg('Locating…'); try { const loc = await locate(); closeSheet('settings'); await setLoc(loc); } catch (e) { msg(e.message); } };
+    $('set-manual').onclick = async () => {
+      const lat = parseFloat($('set-lat').value), lon = parseFloat($('set-lon').value);
+      if (!(Math.abs(lat) <= 90 && Math.abs(lon) <= 180)) return msg('Enter valid numbers.');
+      closeSheet('settings'); await setLoc({ lat: Math.round(lat * 100) / 100, lon: Math.round(lon * 100) / 100, src: 'manual' });
+    };
+    $('set-thr-save').onclick = async () => {
+      const v = Math.max(2, Math.min(10, parseInt($('set-thr').value, 10) || 6));
+      state.settings.threshold = v; await DB.set('settings', state.settings); closeSheet('settings'); render();
+    };
+    $('set-clear').onclick = async () => { await DB.clear(); Object.assign(state, { loc: null, data: null, hours: null }); closeSheet('settings'); render(); };
+  }
+  function closeSheet(id) { $(id).classList.remove('open'); }
+
+  // ---------- boot ----------
+  $('detail-back').onclick = () => closeSheet('detail');
+  $('settings-back').onclick = () => closeSheet('settings');
+  $('btn-settings').onclick = () => { renderSettings(); $('settings').classList.add('open'); };
+  $('btn-refresh').onclick = () => refresh();
+
+  (async () => {
+    try {
+      state.loc = await DB.get('loc') || null;
+      state.settings = Object.assign(state.settings, await DB.get('settings') || {});
+      state.data = await DB.get('lastData') || null;
+      compute();
+    } catch (e) { state.error = 'Storage unavailable: ' + e.message; }
+    render();
+    if (state.loc && (!state.data || Date.now() - state.data.fetchedAt > 20 * 60e3)) refresh();
+  })();
+  // Refresh when the app comes back to the foreground after 20+ minutes.
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && state.loc && state.data && Date.now() - state.data.fetchedAt > 20 * 60e3) refresh();
+    else if (document.visibilityState === 'visible') render();
+  });
+
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
+  </script>
+</body>
+</html>
