@@ -74,6 +74,13 @@
     .trow .info { color: var(--muted); font-size: .78rem; }
     .stars { font-size: .9rem; letter-spacing: 1px; white-space: nowrap; }
     .trow.off { opacity: .45; }
+    .irow { display: grid; grid-template-columns: 82px 1fr auto; align-items: center; gap: 8px; width: 100%; text-align: left;
+      background: none; border: 0; border-top: 1px solid var(--line); color: var(--ink); font: inherit; font-size: .82rem; padding: 8px 0; cursor: pointer; }
+    .irow:first-of-type { border-top: 0; }
+    .irow .when { font-size: .78rem; line-height: 1.3; }
+    .irow .info { color: var(--muted); font-size: .78rem; }
+    .irow .ist { display: flex; flex-direction: column; align-items: flex-end; font-size: .78rem; white-space: nowrap; }
+    .ipath td, .ipath th { text-align: left; }
 
     .banner { background: #3b2a06; color: #fde68a; border-radius: 10px; padding: 10px 12px; font-size: .82rem; margin-bottom: 12px; }
     .btn { background: var(--accent); color: #0b1530; font-weight: 700; border-radius: 10px; padding: 10px 14px; }
@@ -133,10 +140,12 @@
   </div>
 
   <script src="./vendor/astronomy.browser.min.js"></script>
+  <script src="./vendor/satellite.min.js"></script>
   <script src="./score.js"></script>
+  <script src="./iss.js"></script>
   <script>
   'use strict';
-  const APP_VERSION = 'sky-score-v2';
+  const APP_VERSION = 'sky-score-v3';
   const S = window.SkyScore;
 
   // ---------- IndexedDB key-value store (shared github.io localStorage is full) ----------
@@ -182,7 +191,7 @@
     const p = new URLSearchParams({
       latitude: lat.toFixed(2), longitude: lon.toFixed(2),
       hourly: S.HOURLY_VARS.join(','), models: S.MODELS.map(m => m.id).join(','),
-      timezone: 'auto', timeformat: 'unixtime', forecast_days: '3', past_hours: '2',
+      timezone: 'auto', timeformat: 'unixtime', forecast_hours: '72', past_hours: '2', // not forecast_days: with past_hours set, Open-Meteo ignores it and sends 16 days
       temperature_unit: 'fahrenheit', wind_speed_unit: 'mph',
     });
     return 'https://api.open-meteo.com/v1/forecast?' + p;
@@ -254,7 +263,7 @@
     clearInterval(tick); tick = setInterval(renderTop, 1000); // "Updating… 8 s" counter
     try {
       const { lat, lon } = state.loc;
-      const [om, nws] = await Promise.allSettled([getJSONRetry(omUrl(lat, lon)), fetchNws(lat, lon)]);
+      const [om, nws] = await Promise.allSettled([getJSONRetry(omUrl(lat, lon)), fetchNws(lat, lon), fetchTle()]);
       if (ctl.signal.aborted) return; // a newer refresh replaced this one
       if (om.status !== 'fulfilled') throw om.reason;
       state.data = { om: om.value, nws: nws.status === 'fulfilled' ? nws.value : null, fetchedAt: Date.now(),
@@ -280,7 +289,83 @@
     S.addAstro(hrs, window.Astronomy, state.loc.lat, state.loc.lon, om.elevation || 0);
     S.scoreAll(hrs);
     state.hours = hrs;
+    state.iss = null; // recomputed after the next render
   }
+
+  // ---------- ISS ----------
+  // Orbit data (TLE) from CelesTrak, at most every 12 h (CelesTrak asks clients not to poll often).
+  async function fetchTle() {
+    if (state.tle && Date.now() - state.tle.fetchedAt < 12 * 3600e3) return;
+    try {
+      const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 15000);
+      const r = await fetch('https://celestrak.org/NORAD/elements/gp.php?CATNR=25544&FORMAT=TLE', { signal: ctl.signal });
+      clearTimeout(t);
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const text = await r.text(); window.SkyISS.parseTLE(text); // validate before saving
+      state.tle = { text, fetchedAt: Date.now() }; state.tleError = null;
+      await DB.set('tle', state.tle); state.iss = null;
+    } catch (e) { state.tleError = String(e && e.message || e); } // keep using the saved orbit data
+  }
+  function computeIss() {
+    if (!state.tle || !state.loc) return;
+    try {
+      const tle = window.SkyISS.parseTLE(state.tle.text);
+      const passes = window.SkyISS.predictPasses({ satellite: window.satellite, Astronomy: window.Astronomy, tle,
+        lat: state.loc.lat, lon: state.loc.lon, elevM: (state.data && state.data.om.elevation) || 0, startMs: Date.now() - 15 * 60e3, days: 14 });
+      state.iss = { at: Date.now(), epochMs: tle.epochMs, passes: passes.map(p => Object.assign(p, { rating: window.SkyISS.ratePass(p, state.hours, S) })) };
+    } catch (e) { state.iss = { at: Date.now(), passes: [], error: String(e && e.message || e) }; }
+  }
+  function issHtml() {
+    if (!state.tle) return `<div class="card"><h2>ISS passes</h2><p class="muted">${state.tleError ? 'Orbit data unavailable: ' + esc(state.tleError) : 'Loading orbit data…'}</p></div>`;
+    if (!state.iss) return `<div class="card"><h2>ISS passes</h2><p class="muted">Calculating passes…</p></div>`;
+    const nowMs = Date.now();
+    const all = state.iss.passes.map((p, i) => ({ p, i })).filter(x => x.p.end.ms > nowMs);
+    const good = all.filter(x => x.p.rating.eyes.stars > 0 || x.p.rating.camera.stars > 0).slice(0, 6);
+    const st = n => `<span class="c-${n === 3 ? 'green' : n === 2 ? 'yellow' : 'red'}">${'★'.repeat(n)}${'☆'.repeat(3 - n)}</span>`;
+    const rows = good.map(({ p, i }) => {
+      const r = p.rating, cloud = r.clouded ? ' <span class="c-red">☁︎ clouded</span>' : '';
+      return `<button class="irow" data-iss="${i}"><span class="when"><b>${passDay(p.start.ms)}</b><br>${timeLabel(p.start.ms / 1000)}</span>
+        <span class="info">${Math.round(p.max.alt)}° high · ${compass(p.start.az)}→${compass(p.end.az)} · ${(p.durationS / 60).toFixed(1)} min${cloud}</span>
+        <span class="ist"><span>👁 ${st(r.eyes.stars)}</span><span>📷 ${st(r.camera.stars)}</span></span></button>`;
+    }).join('');
+    const low = all.length - good.length;
+    const ageH = (nowMs - state.iss.epochMs) / 3600e3;
+    return `<div class="card"><h2>ISS passes (next 2 weeks, tap one)</h2>${rows || '<p class="muted">No good passes in the next 2 weeks.</p>'}
+      <p class="muted" style="margin-top:6px">${low ? low + ' low or faint pass' + (low > 1 ? 'es' : '') + ' hidden. ' : ''}Times after ~5 days can shift a few minutes${ageH > 72 ? '; orbit data is ' + Math.round(ageH / 24) + ' days old' : ''}.</p></div>`;
+  }
+  const passDay = ms => { const d = new Date(ms), t = new Date(); const dd = Math.round((new Date(d).setHours(0, 0, 0, 0) - new Date(t).setHours(0, 0, 0, 0)) / 864e5);
+    return dd === 0 ? 'Today' : dd === 1 ? 'Tomorrow' : d.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' }); };
+  function openIss(i) { state.detail = { iss: i }; renderDetail(); $('detail').classList.add('open'); $('detail').scrollTop = 0; }
+  // Start / highest / end rows, merging points that coincide (e.g. it fades into shadow at its highest point).
+  function issRows(p, pt) {
+    const rows = [[p.emergesFromShadow ? 'Appears' : 'Starts', p.start], ['Highest', p.max], [p.fadesIntoShadow ? 'Fades out' : 'Ends', p.end]];
+    const out = [];
+    for (const r of rows) { const last = out[out.length - 1]; if (last && Math.abs(r[1].ms - last[1].ms) < 20e3) last[0] += ', ' + r[0].toLowerCase(); else out.push(r.slice()); }
+    return out.map(r => pt(r[0], r[1])).join('');
+  }
+  function renderIssDetail() {
+    const p = state.iss && state.iss.passes[state.detail.iss]; if (!p) return;
+    const r = p.rating, mode = state.detail.issMode || 'eyes';
+    $('detail-title').textContent = 'ISS · ' + passDay(p.start.ms) + ' ' + timeLabel(p.start.ms / 1000);
+    const pt = (lbl, x) => `<tr><td>${lbl}</td><td>${timeLabel(x.ms / 1000)}</td><td>${Math.round(x.alt)}°</td><td>${compass(x.az)} (${Math.round(x.az)}°)</td></tr>`;
+    let html = `<div class="seg"><button data-im="eyes" class="${mode === 'eyes' ? 'on' : ''}">👁 Eyes ${r.eyes.stars}★</button>
+      <button data-im="camera" class="${mode === 'camera' ? 'on' : ''}">📷 Camera ${r.camera.stars}★</button></div>`;
+    html += `<div class="card"><h2>Where to look</h2><table class="models ipath"><tr><th></th><th>Time</th><th>Height</th><th>Direction</th></tr>
+      ${issRows(p, pt)}</table>
+      <p class="muted" style="margin-top:6px">Visible for ${(p.durationS / 60).toFixed(1)} min · brightness mag ${p.mag.toFixed(1)} (Jupiter is about −2.5)${p.fadesIntoShadow ? ' · fades as it enters Earth’s shadow' : ''}.</p></div>`;
+    const fs = r[mode].factors;
+    html += '<div class="card"><h2>What set the rating</h2>' + fs.map(f => {
+      const pct = Math.round(f.factor * 100), col = f.factor >= 0.85 ? 'var(--green)' : f.factor >= 0.6 ? 'var(--yellow)' : 'var(--red)';
+      return `<div class="factor"><div class="r1"><b>${esc(f.label)}</b><span>${esc(f.value)}</span></div>
+        <div class="bar"><i style="width:${pct}%;background:${col}"></i></div><div class="note">${esc(f.note)}${f.note ? ' · ' : ''}×${f.factor.toFixed(2)}</div></div>`;
+    }).join('') + `<p class="muted" style="margin-top:8px">${r.cloudKnown ? '' : 'Cloud forecast not available yet (more than 3 days out). '}Stars: ★★★ ≥ 0.70, ★★ ≥ 0.45, ★ ≥ 0.20 (product of the factors).</p></div>`;
+    if (mode === 'camera') html += `<div class="card"><h2>For your tracking app</h2>
+      <p>Target: ISS, catalog number 25544. Closest at ${timeLabel(p.max.ms / 1000)}, ${Math.round(p.max.range)} km away, about ${Math.round(p.sizeArcsec)}″ across (Jupiter ≈ 45″).</p>
+      <p class="muted" style="margin-top:6px">Peak speed across the sky ${p.peakSpeed.toFixed(2)}°/s. Passes above ~80° make an alt-az mount swing its base very fast near the top, so tracking usually breaks there. Use short exposures (≈1–3 ms) and a high frame rate; refresh the app's orbit data the day of the pass.</p></div>`;
+    $('detail-body').innerHTML = html;
+    $('detail-body').querySelectorAll('[data-im]').forEach(b => b.onclick = () => { state.detail.issMode = b.dataset.im; renderDetail(); });
+  }
+
 
   // ---------- trends: arrows vs the last update that changed something ----------
   // snap = scores from the latest update; base = scores from the update before the last change.
@@ -333,7 +418,7 @@
   async function setLoc(loc) {
     state.loc = loc; await DB.set('loc', loc);
     await DB.del('lastData'); await DB.del('snap'); await DB.del('base'); // trends don't carry across locations
-    state.data = null; state.hours = null; state.base = null; await refresh();
+    state.data = null; state.hours = null; state.base = null; state.iss = null; await refresh();
   }
 
   // ---------- rendering: home ----------
@@ -365,10 +450,17 @@
     html += '<div class="tiles">' + ['eyepiece', 'camera'].map(mode => tileHtml(mode, now, thr)).join('') + '</div>';
     html += stripHtml(hrs, now);
     html += targetsHtml(now);
+    html += issHtml();
     const loc = state.loc;
     html += `<div class="foot">${loc.lat.toFixed(2)}, ${loc.lon.toFixed(2)} (approx) · ${esc(APP_VERSION)}<br>Open-Meteo (HRRR, ECMWF, GFS, GEM, ICON, NBM) · NWS</div>`;
     home.innerHTML = html;
     home.querySelectorAll('[data-hour]').forEach(el => el.onclick = () => openDetail(+el.dataset.hour, el.dataset.mode || 'eyepiece'));
+    home.querySelectorAll('[data-iss]').forEach(el => el.onclick = () => openIss(+el.dataset.iss));
+    // Pass prediction takes ~1 s on a phone: run it after this screen is drawn, and again every 30 min.
+    if (state.tle && (!state.iss || Date.now() - state.iss.at > 30 * 60e3) && !state.issPending) {
+      state.issPending = true;
+      setTimeout(() => { state.issPending = false; computeIss(); render(); }, 50);
+    }
   }
 
   function tileHtml(mode, now, thr) {
@@ -436,6 +528,7 @@
   // ---------- rendering: detail ----------
   function openDetail(ts, mode) { state.detail = { ts, mode }; renderDetail(); $('detail').classList.add('open'); $('detail').scrollTop = 0; }
   function renderDetail() {
+    if (state.detail.iss != null) return renderIssDetail();
     const { ts, mode } = state.detail;
     const i = state.hours.findIndex(h => h.ts === ts);
     const h = state.hours[i]; if (!h) return;
@@ -507,7 +600,7 @@
       const v = Math.max(2, Math.min(10, parseInt($('set-thr').value, 10) || 6));
       state.settings.threshold = v; await DB.set('settings', state.settings); closeSheet('settings'); render();
     };
-    $('set-clear').onclick = async () => { await DB.clear(); Object.assign(state, { loc: null, data: null, hours: null, base: null }); closeSheet('settings'); render(); };
+    $('set-clear').onclick = async () => { await DB.clear(); Object.assign(state, { loc: null, data: null, hours: null, base: null, iss: null }); closeSheet('settings'); render(); };
   }
   function closeSheet(id) { $(id).classList.remove('open'); }
 
@@ -523,6 +616,7 @@
       state.settings = Object.assign(state.settings, await DB.get('settings') || {});
       state.data = await DB.get('lastData') || null;
       state.base = await DB.get('base') || null;
+      state.tle = await DB.get('tle') || null;
       compute();
       // First run after upgrading from v1: remember the cached scores so the next update can show arrows.
       if (state.hours && !(await DB.get('snap'))) await DB.set('snap', snapshot());

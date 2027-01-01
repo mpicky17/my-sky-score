@@ -88,6 +88,23 @@ function send(method, params = {}, sessionId) {
   check('detail opens from strip hour', await waitFor('document.getElementById("detail").classList.contains("open")'));
   await evalJS('document.getElementById("detail-back").click()');
 
+  // ISS card: live CelesTrak orbit data → passes computed after render.
+  const issReady = await waitFor('(() => { const h = [...document.querySelectorAll(".card h2")].find(x => /ISS passes/i.test(x.innerText)); return h && !/Loading|Calculating/.test(h.parentElement.innerText); })()', 20000);
+  const iss = await evalJS('(() => { const h = [...document.querySelectorAll(".card h2")].find(x => /ISS passes/i.test(x.innerText)); if (!h) return { rows: 0, text: "no ISS card; headings: " + [...document.querySelectorAll(".card h2")].map(x => x.innerText).join(" | ") + "; SkyISS " + typeof window.SkyISS + "; satellite " + typeof window.satellite }; const c = h.parentElement; return { rows: c.querySelectorAll(".irow").length, text: c.innerText.slice(0, 300) }; })()');
+  check('ISS card shows passes', issReady && (iss.rows > 0 || /No good passes/.test(iss.text)), JSON.stringify(iss));
+  await evalJS('(() => { const c = [...document.querySelectorAll(".card h2")].find(x => /ISS passes/i.test(x.innerText)); c && c.scrollIntoView(); })()');
+  await shot('8-iss-card');
+  if (iss.rows > 0) {
+    await evalJS('document.querySelector(".irow").click()');
+    check('ISS detail opens', await waitFor('document.getElementById("detail").classList.contains("open") && /Where to look/i.test(document.getElementById("detail-body").innerText)'));
+    await shot('9-iss-detail-eyes');
+    console.log('  live pass:', JSON.stringify(await evalJS('(() => { const p = state.iss.passes[state.detail.iss]; return { start: new Date(p.start.ms).toString().slice(0,24), maxAlt: +p.max.alt.toFixed(1), dur: p.durationS, mag: +p.mag.toFixed(2), eyes: p.rating.eyes.factors.map(f => f.label + " " + f.value + " x" + f.factor.toFixed(2)), cam: p.rating.camera.factors.map(f => f.label + " " + f.value + " x" + f.factor.toFixed(2)), epoch: new Date(state.iss.epochMs).toISOString() }; })()')));
+    await evalJS('document.querySelector("[data-im=camera]").click()');
+    check('ISS camera tab with tracking info', await waitFor('/tracking app/i.test(document.getElementById("detail-body").innerText)'));
+    await shot('9b-iss-detail-camera', true);
+    await evalJS('document.getElementById("detail-back").click()');
+  }
+
   await evalJS('document.getElementById("btn-settings").click()');
   await sleep(200);
   await shot('5-settings');

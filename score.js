@@ -305,7 +305,8 @@
   }
 
   const api = { WEIGHTS, MODELS, HOURLY_VARS, SCORE_TARGETS, LIST_TARGETS, blocking, quantile, buildHours, addAstro,
-    scoreHour, scoreAll, nightHours, nightSummary, nextGood, targetRatings, colorOf };
+    scoreHour, scoreAll, nightHours, nightSummary, nextGood, targetRatings, colorOf,
+    util: { clamp01, ramp, piecewise, median } };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.SkyScore = api;
 })(typeof self !== 'undefined' ? self : this);

@@ -2,7 +2,7 @@
 // Cache-first for assets, network-first for HTML.
 // Bump CACHE_NAME (and APP_VERSION in index.html) to invalidate cache on updates.
 
-const CACHE_NAME = 'my-sky-score-v2';
+const CACHE_NAME = 'my-sky-score-v3';
 
 const ASSETS_TO_CACHE = [
   './',
@@ -12,6 +12,8 @@ const ASSETS_TO_CACHE = [
   './icon-192.png',
   './icon-512.png',
   './score.js',
+  './iss.js',
+  './vendor/satellite.min.js',
   './vendor/astronomy.browser.min.js',
 ];
 

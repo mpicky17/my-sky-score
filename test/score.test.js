@@ -50,7 +50,7 @@ function check(name, cond, detail) { console.log((cond ? 'PASS ' : 'FAIL ') + na
   check('Dec 27 7 PM eyepiece green', h.eyepiece.color === 'green', 'score ' + h.eyepiece.score);
   check('Dec 27 7 PM camera <= eyepiece', h.camera.score <= h.eyepiece.score, `cam ${h.camera.score} vs eye ${h.eyepiece.score}`);
 }
-// Dec 31 party: 6 PM was marginal (Aurora "mostly clear" at 6:20 PM, DuPage cloudy) → at most yellow;
+// Dec 31 party: 6 PM was marginal (one nearby station "mostly clear" at 6:20 PM, another cloudy) → at most yellow;
 // 7–11 PM was overcast everywhere → red.
 {
   check('Dec 31 6 PM at most low yellow', at('12-31 18:00').eyepiece.score <= 4, 'score ' + at('12-31 18:00').eyepiece.score);
