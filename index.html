@@ -92,6 +92,14 @@
     .sheet { position: fixed; inset: 0; background: var(--bg); z-index: 50; overflow-y: auto; display: none; }
     .sheet.open { display: block; }
     .sheet main { padding-top: 8px; }
+    .places { display: flex; gap: 6px; overflow-x: auto; margin-bottom: 12px; -webkit-overflow-scrolling: touch; }
+    .places button { flex: none; padding: 7px 12px; border-radius: 999px; background: var(--card); color: var(--muted);
+      font-weight: 700; font-size: .85rem; border: 1px solid var(--line); }
+    .places button.on { background: var(--card2); color: var(--ink); border-color: var(--ink); }
+    .plrow { display: grid; grid-template-columns: 1fr auto; gap: 8px; align-items: center; padding: 8px 0; border-top: 1px solid var(--line); }
+    .plrow:first-of-type { border-top: 0; }
+    .plrow input { background: var(--card2); color: var(--ink); border: 1px solid var(--line); border-radius: 8px; padding: 7px 9px; font: inherit; font-weight: 700; width: 100%; }
+    .plrow .muted { font-size: .75rem; margin-top: 3px; }
     .seg { display: grid; grid-template-columns: 1fr 1fr; background: var(--card); border-radius: 10px; padding: 3px; margin-bottom: 12px; }
     .seg button { padding: 8px; border-radius: 8px; font-weight: 700; font-size: .9rem; color: var(--muted); }
     .seg button.on { background: var(--card2); color: var(--ink); }
@@ -145,7 +153,7 @@
   <script src="./iss.js"></script>
   <script>
   'use strict';
-  const APP_VERSION = 'sky-score-v4';
+  const APP_VERSION = 'sky-score-v5';
   const S = window.SkyScore;
 
   // ---------- IndexedDB key-value store (shared github.io localStorage is full) ----------
@@ -167,7 +175,9 @@
     };
   })();
 
-  const state = { loc: null, settings: { threshold: 6 }, data: null, hours: null, error: null, loading: false,
+  // state.loc is the current saved place {id, name, lat, lon, src}; state.places lists all of them.
+  // Forecast, trend snapshot and baseline are stored per place: 'lastData:<id>', 'snap:<id>', 'base:<id>'.
+  const state = { loc: null, places: [], settings: { threshold: 6 }, data: null, hours: null, error: null, loading: false,
     detail: { ts: null, mode: 'eyepiece' } };
 
   // ---------- formatting ----------
@@ -264,11 +274,11 @@
     try {
       const { lat, lon } = state.loc;
       const [om, nws] = await Promise.allSettled([getJSONRetry(omUrl(lat, lon)), fetchNws(lat, lon), fetchTle()]);
-      if (ctl.signal.aborted) return; // a newer refresh replaced this one
+      if (ctl.signal.aborted) return; // a newer refresh (or a switch to another place) replaced this one
       if (om.status !== 'fulfilled') throw om.reason;
       state.data = { om: om.value, nws: nws.status === 'fulfilled' ? nws.value : null, fetchedAt: Date.now(),
         nwsError: nws.status === 'rejected' ? String(nws.reason && nws.reason.message || nws.reason) : null };
-      await DB.set('lastData', state.data);
+      await DB.set(pk('lastData'), state.data);
       compute();
       await updateTrends();
       state.lastFailed = false;
@@ -390,9 +400,9 @@
     return false;
   }
   async function updateTrends() {
-    const snap = snapshot(), prev = await DB.get('snap');
-    if (prev && differs(prev, snap)) { state.base = prev; await DB.set('base', prev); }
-    await DB.set('snap', snap);
+    const snap = snapshot(), prev = await DB.get(pk('snap'));
+    if (prev && differs(prev, snap)) { state.base = prev; await DB.set(pk('base'), prev); }
+    await DB.set(pk('snap'), snap);
   }
   // Returns +1 / -1 / 0 versus the baseline.
   function trendHour(ts, mode) {
@@ -417,10 +427,48 @@
       }, e => rej(new Error(e.message || 'Location permission denied')), { enableHighAccuracy: false, timeout: 15000, maximumAge: 3600e3 });
     });
   }
-  async function setLoc(loc) {
-    state.loc = loc; await DB.set('loc', loc);
-    await DB.del('lastData'); await DB.del('snap'); await DB.del('base'); // trends don't carry across locations
-    state.data = null; state.hours = null; state.base = null; state.iss = null; await refresh();
+  // ---------- saved places ----------
+  const pk = (name, id) => name + ':' + (id || state.loc.id); // per-place storage key
+  async function savePlaces() { await DB.set('places', state.places); await DB.set('placeId', state.loc ? state.loc.id : null); }
+  // Make a place current: stop any refresh for the old one, load this one's saved forecast, refresh if stale.
+  async function switchPlace(id) {
+    const p = state.places.find(x => x.id === id); if (!p) return;
+    if (state.abort) { state.abort.abort(); state.abort = null; state.loading = false; clearInterval(tick); }
+    state.loc = p; state.error = null; state.lastFailed = false; state.iss = null; state.hours = null;
+    await savePlaces();
+    state.data = await DB.get(pk('lastData')) || null;
+    state.base = await DB.get(pk('base')) || null;
+    compute(); render();
+    if (!state.data || Date.now() - state.data.fetchedAt > 20 * 60e3) refresh();
+  }
+  async function addPlace(loc, name) {
+    const p = { id: 'p' + Date.now().toString(36), name: name || 'Place ' + (state.places.length + 1), lat: loc.lat, lon: loc.lon, src: loc.src };
+    state.places.push(p);
+    await switchPlace(p.id);
+  }
+  async function deletePlace(id) {
+    state.places = state.places.filter(x => x.id !== id);
+    for (const k of ['lastData', 'snap', 'base']) await DB.del(pk(k, id));
+    if (state.loc && state.loc.id === id) {
+      if (state.places.length) return switchPlace(state.places[0].id);
+      Object.assign(state, { loc: null, data: null, hours: null, base: null, iss: null });
+    }
+    await savePlaces(); render();
+  }
+  // First location (welcome screen).
+  async function setLoc(loc) { await addPlace(loc, 'Home'); }
+  // Upgrade from v4 and earlier: one location under 'loc' with unsuffixed keys → a saved place named Home.
+  async function migratePlaces() {
+    if (await DB.get('places')) return;
+    const loc = await DB.get('loc'); if (!loc) return;
+    const p = { id: 'p1', name: 'Home', lat: loc.lat, lon: loc.lon, src: loc.src };
+    for (const k of ['lastData', 'snap', 'base']) { const v = await DB.get(k); if (v) await DB.set(k + ':p1', v); await DB.del(k); }
+    await DB.set('places', [p]); await DB.set('placeId', 'p1'); await DB.del('loc');
+  }
+  function placesBarHtml() {
+    if (state.places.length < 2) return '';
+    return '<div class="places">' + state.places.map(p =>
+      `<button class="${p.id === state.loc.id ? 'on' : ''}" data-place="${p.id}">📍 ${esc(p.name)}</button>`).join('') + '</div>';
   }
 
   // ---------- rendering: home ----------
@@ -441,23 +489,26 @@
       $('btn-locate').onclick = async () => { try { await setLoc(await locate()); } catch (e) { $('loc-err').textContent = e.message; } };
       return;
     }
+    const bindPlaces = () => home.querySelectorAll('[data-place]').forEach(el => el.onclick = () => switchPlace(el.dataset.place));
     if (!state.hours) {
-      home.innerHTML = (state.error ? `<div class="banner">${esc(state.error)}</div>` : '') + `<div class="card muted">Loading forecast…</div>`;
+      home.innerHTML = placesBarHtml() + (state.error ? `<div class="banner">${esc(state.error)}</div>` : '') + `<div class="card muted">Loading forecast for ${esc(state.loc.name)}…</div>`;
+      bindPlaces();
       return;
     }
     const now = nowTs(), thr = state.settings.threshold;
     const startHour = now - (now % 3600);
     const hrs = state.hours.filter(h => h.ts >= startHour && h.ts < startHour + 48 * 3600);
-    let html = state.error ? `<div class="banner">${esc(state.error)}</div>` : '';
+    let html = placesBarHtml() + (state.error ? `<div class="banner">${esc(state.error)}</div>` : '');
     html += '<div class="tiles">' + ['eyepiece', 'camera'].map(mode => tileHtml(mode, now, thr)).join('') + '</div>';
     html += stripHtml(hrs, now);
     html += targetsHtml(now);
     html += issHtml();
     const loc = state.loc;
-    html += `<div class="foot">${loc.lat.toFixed(2)}, ${loc.lon.toFixed(2)} (approx) · ${esc(APP_VERSION)}<br>Open-Meteo (HRRR, ECMWF, GFS, GEM, ICON, NBM) · NWS</div>`;
+    html += `<div class="foot">${esc(loc.name)}: ${loc.lat.toFixed(2)}, ${loc.lon.toFixed(2)} (approx) · ${esc(APP_VERSION)}<br>Open-Meteo (HRRR, ECMWF, GFS, GEM, ICON, NBM) · NWS</div>`;
     home.innerHTML = html;
     home.querySelectorAll('[data-hour]').forEach(el => el.onclick = () => openDetail(+el.dataset.hour, el.dataset.mode || 'eyepiece'));
     home.querySelectorAll('[data-iss]').forEach(el => el.onclick = () => openIss(+el.dataset.iss));
+    bindPlaces();
     // Pass prediction takes ~1 s on a phone: run it after this screen is drawn, and again every 30 min.
     if (state.tle && (!state.iss || Date.now() - state.iss.at > 30 * 60e3) && !state.issPending) {
       state.issPending = true;
@@ -576,14 +627,19 @@
 
   // ---------- settings ----------
   function renderSettings() {
-    const l = state.loc;
+    const rows = state.places.map(p => `<div class="plrow"><div><input data-rename="${p.id}" value="${esc(p.name)}" maxlength="30" aria-label="Name">
+        <div class="muted">${p.lat.toFixed(2)}, ${p.lon.toFixed(2)} · ${p.src === 'gps' ? 'GPS' : 'entered'}${state.loc && p.id === state.loc.id ? ' · showing now' : ''}</div></div>
+        <button class="btn sec" data-delplace="${p.id}" style="padding:7px 10px">Delete</button></div>`).join('');
     $('settings-body').innerHTML = `
-      <div class="card"><h2>Location</h2>
-        <p class="muted" style="margin-bottom:10px">${l ? `${l.lat.toFixed(2)}, ${l.lon.toFixed(2)} (${l.src === 'gps' ? 'from GPS' : 'entered'}, rounded ~1 km)` : 'Not set'}</p>
-        <div class="row" style="margin-bottom:12px"><button class="btn" id="set-gps">Use my location</button></div>
+      <div class="card"><h2>Saved places</h2>${rows || '<p class="muted">None yet.</p>'}
+        <p class="muted" style="margin-top:8px">Tap a name to rename it. Switch places with the buttons at the top of the home screen.</p></div>
+      <div class="card"><h2>Add a place</h2>
+        <div class="field"><label>Name</label><input id="set-name" maxlength="30" placeholder="e.g. Cousin's house"></div>
+        <div class="row" style="margin-bottom:12px"><button class="btn" id="set-gps">Add where I am now (GPS)</button></div>
         <div class="field"><label>Latitude</label><input id="set-lat" inputmode="decimal" placeholder="e.g. 40.71"></div>
         <div class="field"><label>Longitude (west is negative)</label><input id="set-lon" inputmode="decimal" placeholder="e.g. -74.01"></div>
-        <button class="btn sec" id="set-manual">Save coordinates</button>
+        <button class="btn sec" id="set-manual">Add these coordinates</button>
+        <p class="muted" style="margin-top:8px">Coordinates: in Apple Maps, press and hold the spot to drop a pin, then swipe up. Rounded to ~1 km and kept on this phone only.</p>
         <p class="muted" id="set-msg" style="margin-top:8px"></p></div>
       <div class="card"><h2>Good-hour threshold</h2>
         <div class="field"><label>"Next good hour" means a score of at least:</label><input id="set-thr" type="number" min="2" max="10" value="${state.settings.threshold}"></div>
@@ -592,17 +648,27 @@
         <p class="muted" style="margin-top:8px">Removes the saved location and forecast from this phone.</p></div>
       <div class="foot">${APP_VERSION}</div>`;
     const msg = t => $('set-msg').textContent = t;
-    $('set-gps').onclick = async () => { msg('Locating…'); try { const loc = await locate(); closeSheet('settings'); await setLoc(loc); } catch (e) { msg(e.message); } };
+    const newName = () => $('set-name').value.trim() || (state.places.length ? '' : 'Home');
+    $('set-gps').onclick = async () => { msg('Locating…'); try { const loc = await locate(); closeSheet('settings'); await addPlace(loc, newName()); } catch (e) { msg(e.message); } };
     $('set-manual').onclick = async () => {
       const lat = parseFloat($('set-lat').value), lon = parseFloat($('set-lon').value);
       if (!(Math.abs(lat) <= 90 && Math.abs(lon) <= 180)) return msg('Enter valid numbers.');
-      closeSheet('settings'); await setLoc({ lat: Math.round(lat * 100) / 100, lon: Math.round(lon * 100) / 100, src: 'manual' });
+      closeSheet('settings'); await addPlace({ lat: Math.round(lat * 100) / 100, lon: Math.round(lon * 100) / 100, src: 'manual' }, newName());
     };
+    $('settings-body').querySelectorAll('[data-rename]').forEach(el => el.onchange = async () => {
+      const p = state.places.find(x => x.id === el.dataset.rename); if (!p) return;
+      p.name = el.value.trim() || p.name; el.value = p.name; await savePlaces(); render();
+    });
+    $('settings-body').querySelectorAll('[data-delplace]').forEach(el => el.onclick = async () => {
+      const p = state.places.find(x => x.id === el.dataset.delplace);
+      if (!p || !confirm(`Delete "${p.name}"?`)) return;
+      await deletePlace(p.id); renderSettings();
+    });
     $('set-thr-save').onclick = async () => {
       const v = Math.max(2, Math.min(10, parseInt($('set-thr').value, 10) || 6));
       state.settings.threshold = v; await DB.set('settings', state.settings); closeSheet('settings'); render();
     };
-    $('set-clear').onclick = async () => { await DB.clear(); Object.assign(state, { loc: null, data: null, hours: null, base: null, iss: null }); closeSheet('settings'); render(); };
+    $('set-clear').onclick = async () => { await DB.clear(); Object.assign(state, { loc: null, places: [], data: null, hours: null, base: null, iss: null }); closeSheet('settings'); render(); };
   }
   function closeSheet(id) { $(id).classList.remove('open'); }
 
@@ -614,14 +680,18 @@
 
   (async () => {
     try {
-      state.loc = await DB.get('loc') || null;
+      await migratePlaces();
+      state.places = await DB.get('places') || [];
+      const pid = await DB.get('placeId');
+      state.loc = state.places.find(p => p.id === pid) || state.places[0] || null;
       state.settings = Object.assign(state.settings, await DB.get('settings') || {});
-      state.data = await DB.get('lastData') || null;
-      state.base = await DB.get('base') || null;
       state.tle = await DB.get('tle') || null;
+      if (state.loc) {
+        state.data = await DB.get(pk('lastData')) || null;
+        state.base = await DB.get(pk('base')) || null;
+      }
       compute();
-      // First run after upgrading from v1: remember the cached scores so the next update can show arrows.
-      if (state.hours && !(await DB.get('snap'))) await DB.set('snap', snapshot());
+      if (state.hours && !(await DB.get(pk('snap')))) await DB.set(pk('snap'), snapshot());
     } catch (e) { state.error = 'Storage unavailable: ' + e.message; }
     render();
     if (state.loc && (!state.data || Date.now() - state.data.fetchedAt > 20 * 60e3)) refresh();

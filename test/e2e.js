@@ -72,7 +72,7 @@ function send(method, params = {}, sessionId) {
   console.log('  tiles:', JSON.stringify(tiles));
   check('strip has 48 hours x 2 rows', (await evalJS('document.querySelectorAll(".strip .cell").length')) === 96, String(await evalJS('document.querySelectorAll(".strip .cell").length')));
   check('targets list rendered', (await evalJS('document.querySelectorAll(".trow").length')) === 8);
-  check('stored location is rounded', await evalJS(`(async()=>{const l=await new Promise(r=>{const q=indexedDB.open("sky-score");q.onsuccess=()=>{const g=q.result.transaction("kv").objectStore("kv").get("loc");g.onsuccess=()=>r(g.result)}});return l.lat===${LOC.lat}&&l.lon===${LOC.lon}})()`));
+  check('stored location is rounded', await evalJS(`(async()=>{const l=await new Promise(r=>{const q=indexedDB.open("sky-score");q.onsuccess=()=>{const g=q.result.transaction("kv").objectStore("kv").get("places");g.onsuccess=()=>r(g.result[0])}});return l.name==="Home"&&l.lat===${LOC.lat}&&l.lon===${LOC.lon}})()`));
   await shot('2-home', true);
 
   await evalJS('document.querySelector(".tile").click()');
@@ -122,18 +122,18 @@ function send(method, params = {}, sessionId) {
   // score changed), reload, and check arrows render. Then refresh: identical data must keep the arrows.
   const idb = `const idb=(m,f)=>new Promise(r=>{const q=indexedDB.open("sky-score");q.onsuccess=()=>{const t=q.result.transaction("kv",m);const x=f(t.objectStore("kv"));t.oncomplete=()=>r(x&&x.result)}});`;
   const made = await evalJS(`(async()=>{${idb}
-    const snap=await idb("readonly",s=>s.get("snap")); const b=JSON.parse(JSON.stringify(snap)); b.at=snap.at-3600e3;
+    const snap=await idb("readonly",s=>s.get("snap:"+state.loc.id)); const b=JSON.parse(JSON.stringify(snap)); b.at=snap.at-3600e3;
     const ts=Object.keys(b.hours).map(Number).sort((a,c)=>a-c).filter(t=>t>=Date.now()/1000-3600);
     ts.filter(t=>b.hours[t].e>=2).slice(0,3).forEach(t=>b.hours[t].e=b.hours[t].e-1); ts.filter(t=>b.hours[t].c<=9).slice(3,6).forEach(t=>b.hours[t].c=b.hours[t].c+1); /* keep fake baseline within 1–10 */
     b.stars.Saturn=(b.stars.Saturn+1)%4; b.night.eyepiece=b.night.eyepiece+1;
-    await idb("readwrite",s=>s.put(b,"base")); return ts.length})()`);
+    await idb("readwrite",s=>s.put(b,"base:"+state.loc.id)); return ts.length})()`);
   await S('Page.reload', {});
   check('tiles after reload with baseline', await waitFor('document.querySelectorAll(".tile").length === 2', 15000), 'hours in baseline ' + made);
   const arrows = await evalJS('({up:document.querySelectorAll(".strip .tr.up").length, dn:document.querySelectorAll(".strip .tr.dn").length, tile:document.querySelectorAll(".tile .ttrend").length, star:document.querySelectorAll(".trow .ttrend").length, legend:/changed since/.test(document.querySelector(".strip-legend").innerText)})');
   check('strip arrows up/down', arrows.up === 3 && arrows.dn === 3, JSON.stringify(arrows));
   check('tile + star + legend trend', arrows.tile === 1 && arrows.star === 1 && arrows.legend, JSON.stringify(arrows));
   await shot('7-trends', true);
-  const before = await evalJS(`(async()=>{${idb} const sn=await idb("readonly",s=>s.get("snap")); const b=await idb("readonly",s=>s.get("base")); return {snapAt:sn.at, fakeAt:b.at}})()`);
+  const before = await evalJS(`(async()=>{${idb} const sn=await idb("readonly",s=>s.get("snap:"+state.loc.id)); const b=await idb("readonly",s=>s.get("base:"+state.loc.id)); return {snapAt:sn.at, fakeAt:b.at}})()`);
   // Slow the network so the refresh takes a few seconds, like a cold Open-Meteo request on the phone.
   await S('Network.enable'); await S('Network.emulateNetworkConditions', { offline: false, latency: 2500, downloadThroughput: -1, uploadThroughput: -1 });
   await evalJS('document.getElementById("btn-refresh").click()');
@@ -143,9 +143,37 @@ function send(method, params = {}, sessionId) {
   await S('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
   // Unchanged live data → the fake baseline must be kept (6 arrows still shown).
   // Changed live data (new model run) → the baseline must move to the previous snapshot.
-  const after = await evalJS(`(async()=>{${idb} const b=await idb("readonly",s=>s.get("base")); return {baseAt:b.at, n:document.querySelectorAll(".strip .tr").length}})()`);
+  const after = await evalJS(`(async()=>{${idb} const b=await idb("readonly",s=>s.get("base:"+state.loc.id)); return {baseAt:b.at, n:document.querySelectorAll(".strip .tr").length}})()`);
   const kept = after.baseAt === before.fakeAt, moved = after.baseAt === before.snapAt;
   check('baseline rule after refresh', (kept && after.n === 6) || moved, (kept ? 'data unchanged, baseline kept' : moved ? 'data changed, baseline moved to previous update' : 'unexpected') + ' ' + JSON.stringify(after));
+
+  // Saved places: add a second place by coordinates (public NYC placeholder), switch, rename, delete.
+  await evalJS('document.getElementById("btn-settings").click()'); await sleep(200);
+  await evalJS('(() => { const v = (id, x) => { const e = document.getElementById(id); e.value = x; }; v("set-name", "Test Site"); v("set-lat", "40.71"); v("set-lon", "-74.01"); document.getElementById("set-manual").click(); })()');
+  check('second place loads', await waitFor('document.querySelectorAll(".places button").length === 2 && /Test Site: 40.71/.test(document.querySelector(".foot") ? document.querySelector(".foot").innerText : "")', 60000));
+  await shot('10-two-places');
+  const t0 = Date.now();
+  await evalJS('document.querySelector("[data-place]:not(.on)").click()');
+  check('switch back to Home is instant from saved data', await waitFor('/Home: /.test(document.querySelector(".foot") ? document.querySelector(".foot").innerText : "") && document.querySelectorAll(".tile").length === 2', 3000), (Date.now() - t0) + ' ms');
+  check('Home arrows survive the switch', (await evalJS('document.querySelectorAll(".strip .tr").length')) > 0);
+  await evalJS('document.getElementById("btn-settings").click()'); await sleep(200);
+  await evalJS('(() => { const e = document.querySelectorAll("[data-rename]")[1]; e.value = "Cousin"; e.dispatchEvent(new Event("change")); })()'); await sleep(300);
+  check('rename updates the switcher', await evalJS('[...document.querySelectorAll(".places button")].some(b => /Cousin/.test(b.innerText))'));
+  await shot('11-settings-places', true);
+  await evalJS('window.confirm = () => true; document.querySelectorAll("[data-delplace]")[1].click()'); await sleep(500);
+  await evalJS('document.getElementById("settings-back").click()');
+  check('delete leaves one place and hides the switcher', await evalJS('document.querySelectorAll(".places button").length === 0 && /Home: /.test(document.querySelector(".foot").innerText)'));
+
+  // Upgrade from v4: a single "loc" with unsuffixed keys must become the place "Home" with its forecast kept.
+  await evalJS(`(async()=>{${idb}
+    const id=state.loc.id; const d=await idb("readonly",s=>s.get("lastData:"+id)); const sn=await idb("readonly",s=>s.get("snap:"+id));
+    await idb("readwrite",s=>{s.put({lat:${LOC.lat},lon:${LOC.lon},src:"gps"},"loc"); s.put(d,"lastData"); s.put(sn,"snap"); s.delete("places"); s.delete("placeId"); s.delete("lastData:"+id); s.delete("snap:"+id); s.delete("base:"+id); return s.get("loc")})})()`);
+  await S('Network.emulateNetworkConditions', { offline: true, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+  await S('Page.reload', {});
+  check('v4 data migrates to a Home place (offline, no refetch)', await waitFor('document.querySelectorAll(".tile").length === 2 && /Home: /.test(document.querySelector(".foot").innerText)', 15000));
+  const mig = await evalJS(`(async()=>{${idb} return {places: await idb("readonly",s=>s.get("places")), old: await idb("readonly",s=>s.get("lastData")), loc: await idb("readonly",s=>s.get("loc"))}})()`);
+  check('old keys removed after migration', mig.places.length === 1 && mig.places[0].id === 'p1' && !mig.old && !mig.loc, JSON.stringify(mig.places));
+  await S('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
 
   // Offline reload: cached forecast should still render (service worker + IndexedDB).
   await sleep(1500);
