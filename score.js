@@ -9,6 +9,8 @@
     layerBlock: { low: 1.0, mid: 0.8, high: 0.35 },
     // Models that only report total cloud (NBM, NWS): assume a typical layer mix.
     totalOnlyBlock: 0.85,
+    // If a model's total exceeds its largest layer by more than this, its layers are incomplete.
+    layerGap: 25,
     // Blend of models: eyepiece uses the median (robust to one wrong model),
     // camera uses a pessimistic quantile (needs steadier, longer gaps).
     cloudQuantile: { eyepiece: 0.5, camera: 0.6 },
@@ -102,8 +104,14 @@
     const W = WEIGHTS.layerBlock;
     if (m.low != null && m.mid != null && m.high != null) {
       const clear = (1 - W.low * m.low / 100) * (1 - W.mid * m.mid / 100) * (1 - W.high * m.high / 100);
-      // Some models' totals disagree with their layers; trust whichever blocks more, capped by layers.
-      return clamp01(1 - clear);
+      const layerBlock = clamp01(1 - clear);
+      // GEM sometimes reports a total far above any of its layers (e.g. 97% total, 49/0/0 layers), so the
+      // layer breakdown is missing cloud. Only then fall back to the total. A total that matches its
+      // layers (e.g. ECMWF 100% all-cirrus) keeps the layer weighting, so thin cirrus still counts lightly.
+      if (m.total != null && m.total - Math.max(m.low, m.mid, m.high) > WEIGHTS.layerGap) {
+        return Math.max(layerBlock, clamp01(WEIGHTS.totalOnlyBlock * m.total / 100));
+      }
+      return layerBlock;
     }
     if (m.total != null) return clamp01(WEIGHTS.totalOnlyBlock * m.total / 100);
     return null;

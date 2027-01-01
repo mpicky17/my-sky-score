@@ -93,6 +93,35 @@ function send(method, params = {}, sessionId) {
   await shot('5-settings');
   await evalJS('document.getElementById("settings-back").click()');
 
+  // Trend arrows: fake an older baseline (some hours 1 lower → ▲, some 1 higher → ▼, a star and the night
+  // score changed), reload, and check arrows render. Then refresh: identical data must keep the arrows.
+  const idb = `const idb=(m,f)=>new Promise(r=>{const q=indexedDB.open("sky-score");q.onsuccess=()=>{const t=q.result.transaction("kv",m);const x=f(t.objectStore("kv"));t.oncomplete=()=>r(x&&x.result)}});`;
+  const made = await evalJS(`(async()=>{${idb}
+    const snap=await idb("readonly",s=>s.get("snap")); const b=JSON.parse(JSON.stringify(snap)); b.at=snap.at-3600e3;
+    const ts=Object.keys(b.hours).map(Number).sort((a,c)=>a-c).filter(t=>t>=Date.now()/1000-3600);
+    ts.slice(0,3).forEach(t=>b.hours[t].e=b.hours[t].e-1); ts.slice(3,6).forEach(t=>b.hours[t].c=b.hours[t].c+1);
+    b.stars.Saturn=(b.stars.Saturn+1)%4; b.night.eyepiece=b.night.eyepiece+1;
+    await idb("readwrite",s=>s.put(b,"base")); return ts.length})()`);
+  await S('Page.reload', {});
+  check('tiles after reload with baseline', await waitFor('document.querySelectorAll(".tile").length === 2', 15000), 'hours in baseline ' + made);
+  const arrows = await evalJS('({up:document.querySelectorAll(".strip .tr.up").length, dn:document.querySelectorAll(".strip .tr.dn").length, tile:document.querySelectorAll(".tile .ttrend").length, star:document.querySelectorAll(".trow .ttrend").length, legend:/changed since/.test(document.querySelector(".strip-legend").innerText)})');
+  check('strip arrows up/down', arrows.up === 3 && arrows.dn === 3, JSON.stringify(arrows));
+  check('tile + star + legend trend', arrows.tile === 1 && arrows.star === 1 && arrows.legend, JSON.stringify(arrows));
+  await shot('7-trends', true);
+  const before = await evalJS(`(async()=>{${idb} const sn=await idb("readonly",s=>s.get("snap")); const b=await idb("readonly",s=>s.get("base")); return {snapAt:sn.at, fakeAt:b.at}})()`);
+  // Slow the network so the refresh takes a few seconds, like a cold Open-Meteo request on the phone.
+  await S('Network.enable'); await S('Network.emulateNetworkConditions', { offline: false, latency: 2500, downloadThroughput: -1, uploadThroughput: -1 });
+  await evalJS('document.getElementById("btn-refresh").click()');
+  check('counter shows while updating', await waitFor('/Updating… \\d+ s/.test(document.getElementById("top-sub").innerText)', 5000));
+  const counterText = await evalJS('document.getElementById("top-sub").innerText'); console.log('  counter:', counterText);
+  await waitFor('/Updated/.test(document.getElementById("top-sub").innerText)', 60000);
+  await S('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+  // Unchanged live data → the fake baseline must be kept (6 arrows still shown).
+  // Changed live data (new model run) → the baseline must move to the previous snapshot.
+  const after = await evalJS(`(async()=>{${idb} const b=await idb("readonly",s=>s.get("base")); return {baseAt:b.at, n:document.querySelectorAll(".strip .tr").length}})()`);
+  const kept = after.baseAt === before.fakeAt, moved = after.baseAt === before.snapAt;
+  check('baseline rule after refresh', (kept && after.n === 6) || moved, (kept ? 'data unchanged, baseline kept' : moved ? 'data changed, baseline moved to previous update' : 'unexpected') + ' ' + JSON.stringify(after));
+
   // Offline reload: cached forecast should still render (service worker + IndexedDB).
   await sleep(1500);
   await S('Network.enable'); await S('Network.emulateNetworkConditions', { offline: true, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });

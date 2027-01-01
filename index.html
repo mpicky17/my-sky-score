@@ -51,10 +51,20 @@
     .strip .hl { font-size: .62rem; color: var(--muted); text-align: center; white-space: nowrap; }
     .strip .hl.day { color: var(--ink); font-weight: 700; }
     .strip .cell { border-radius: 5px; font-size: .78rem; font-weight: 800; display: flex; align-items: center; justify-content: center; }
-    .strip .cell.day { opacity: .35; }
+    /* Daylight/twilight hours: darken the colour with an overlay (not opacity, which would also fade the trend badge). */
+    .strip .cell.day { background-image: linear-gradient(rgba(11,21,48,.68), rgba(11,21,48,.68)); color: rgba(255,255,255,.55); }
     .strip .cell.now { outline: 2px solid #fff; outline-offset: -2px; }
-    .strip-legend { display: flex; gap: 12px; font-size: .7rem; color: var(--muted); margin-top: 6px; }
-    .rowlbl { display: grid; grid-template-rows: 16px 28px 28px; gap: 2px; font-size: .62rem; color: var(--muted); padding-right: 4px; }
+    .strip .cell { position: relative; }
+    .strip .cell .tr { position: absolute; top: -4px; right: -3px; width: 13px; height: 13px; border-radius: 50%;
+      background: #0b1530; border: 1px solid #0b1530; font-size: .5rem; font-style: normal; line-height: 12px; text-align: center; z-index: 1; }
+    .strip .cell .tr.up { color: var(--green); } .strip .cell .tr.dn { color: var(--red); }
+    .strip { padding-top: 4px; }
+    .ttrend { font-size: .78rem; font-weight: 700; margin-left: 6px; white-space: nowrap; }
+    .ttrend.up { color: var(--green); } .ttrend.dn { color: var(--red); }
+    .big .ttrend { font-size: .85rem; vertical-align: middle; }
+    .strip-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: .7rem; color: var(--muted); margin-top: 6px; }
+    .strip-legend span { white-space: nowrap; }
+    .rowlbl { display: grid; grid-template-rows: 16px 28px 28px; gap: 2px; font-size: .62rem; color: var(--muted); padding: 4px 4px 0 0; }
     .rowlbl div { display: flex; align-items: center; }
     .strip-outer { display: flex; }
 
@@ -126,7 +136,7 @@
   <script src="./score.js"></script>
   <script>
   'use strict';
-  const APP_VERSION = 'sky-score-v1';
+  const APP_VERSION = 'sky-score-v2';
   const S = window.SkyScore;
 
   // ---------- IndexedDB key-value store (shared github.io localStorage is full) ----------
@@ -177,10 +187,27 @@
     });
     return 'https://api.open-meteo.com/v1/forecast?' + p;
   }
-  async function getJSON(url, headers) {
-    const r = await fetch(url, { headers: headers || {} });
-    if (!r.ok) throw new Error(url.split('/')[2] + ' ' + r.status);
-    return r.json();
+  // Every request gets a timeout and is also cancelled if the whole refresh is aborted
+  // (e.g. iOS suspended the app mid-refresh and we restart on return).
+  async function getJSON(url, headers, timeoutMs = 30000) {
+    const ctl = new AbortController();
+    const parent = state.abort;
+    const onAbort = () => ctl.abort();
+    if (parent) parent.signal.addEventListener('abort', onAbort);
+    const timer = setTimeout(() => ctl.abort(), timeoutMs);
+    try {
+      const r = await fetch(url, { headers: headers || {}, signal: ctl.signal });
+      if (!r.ok) throw new Error(url.split('/')[2] + ' ' + r.status);
+      return await r.json();
+    } catch (e) {
+      if (e.name === 'AbortError') throw new Error(url.split('/')[2] + (parent && parent.signal.aborted ? ' cancelled' : ' timed out'));
+      throw e;
+    } finally { clearTimeout(timer); if (parent) parent.signal.removeEventListener('abort', onAbort); }
+  }
+  // One automatic retry for the weather models (Open-Meteo can be slow on a cold request).
+  async function getJSONRetry(url, headers, timeoutMs) {
+    try { return await getJSON(url, headers, timeoutMs); }
+    catch (e) { if (state.abort && state.abort.signal.aborted) throw e; return getJSON(url, headers, timeoutMs); }
   }
   // NWS durations like PT1H, PT4H, P1DT2H → hours.
   function isoHours(d) { const m = /P(?:(\d+)D)?(?:T(?:(\d+)H)?)?/.exec(d) || []; return (+(m[1] || 0)) * 24 + (+(m[2] || 0)) || 1; }
@@ -194,7 +221,7 @@
       await DB.set(key, pt);
     }
     const out = { sky: {}, obs: [] };
-    const [grid, st] = await Promise.allSettled([getJSON(pt.grid, H), getJSON(pt.stations, H)]);
+    const [grid, st] = await Promise.allSettled([getJSON(pt.grid, H, 15000), getJSON(pt.stations, H, 15000)]);
     if (grid.status === 'fulfilled') {
       for (const v of grid.value.properties.skyCover.values) {
         const [start, dur] = v.validTime.split('/');
@@ -204,7 +231,7 @@
     }
     if (st.status === 'fulfilled') {
       const list = st.value.features.slice(0, 3);
-      const obs = await Promise.allSettled(list.map(f => getJSON(f.id + '/observations/latest', H)));
+      const obs = await Promise.allSettled(list.map(f => getJSON(f.id + '/observations/latest', H, 15000)));
       obs.forEach((o, i) => {
         if (o.status !== 'fulfilled') return;
         const p = o.value.properties;
@@ -219,21 +246,31 @@
     return out;
   }
 
+  let tick = null;
   async function refresh() {
     if (!state.loc || state.loading) return;
-    state.loading = true; state.error = null; render();
+    const ctl = new AbortController();
+    state.abort = ctl; state.loading = true; state.loadStart = Date.now(); state.error = null; render();
+    clearInterval(tick); tick = setInterval(renderTop, 1000); // "Updating… 8 s" counter
     try {
       const { lat, lon } = state.loc;
-      const [om, nws] = await Promise.allSettled([getJSON(omUrl(lat, lon)), fetchNws(lat, lon)]);
+      const [om, nws] = await Promise.allSettled([getJSONRetry(omUrl(lat, lon)), fetchNws(lat, lon)]);
+      if (ctl.signal.aborted) return; // a newer refresh replaced this one
       if (om.status !== 'fulfilled') throw om.reason;
       state.data = { om: om.value, nws: nws.status === 'fulfilled' ? nws.value : null, fetchedAt: Date.now(),
         nwsError: nws.status === 'rejected' ? String(nws.reason && nws.reason.message || nws.reason) : null };
       await DB.set('lastData', state.data);
       compute();
+      await updateTrends();
+      state.lastFailed = false;
     } catch (e) {
+      if (ctl.signal.aborted) return;
+      state.lastFailed = true;
       state.error = 'Could not update: ' + (e && e.message || e) + (state.data ? ' — showing data from ' + ago(state.data.fetchedAt) : '');
+    } finally {
+      if (state.abort === ctl) { state.loading = false; state.abort = null; clearInterval(tick); }
     }
-    state.loading = false; render();
+    render();
   }
 
   function compute() {
@@ -245,6 +282,44 @@
     state.hours = hrs;
   }
 
+  // ---------- trends: arrows vs the last update that changed something ----------
+  // snap = scores from the latest update; base = scores from the update before the last change.
+  // The base only moves forward when new data actually changes a score, so arrows stay visible
+  // until the forecast changes again instead of vanishing on the next identical refresh.
+  function snapshot() {
+    const now = nowTs(), snap = { at: state.data.fetchedAt, hours: {}, stars: {}, night: {}, nightStart: null };
+    for (const h of state.hours) snap.hours[h.ts] = { e: h.eyepiece.score, c: h.camera.score };
+    const tr = S.targetRatings(state.hours, now);
+    for (const t of tr) snap.stars[t.body] = t.stars;
+    for (const m of ['eyepiece', 'camera']) { const ns = S.nightSummary(state.hours, now, m); snap.night[m] = ns ? ns.score : null; if (ns) snap.nightStart = ns.night[0].ts; }
+    return snap;
+  }
+  function differs(a, b) {
+    for (const ts in b.hours) if (a.hours[ts] && (a.hours[ts].e !== b.hours[ts].e || a.hours[ts].c !== b.hours[ts].c)) return true;
+    if (a.nightStart === b.nightStart) {
+      for (const k in b.stars) if (a.stars[k] !== b.stars[k]) return true;
+      for (const k in b.night) if (a.night[k] !== b.night[k]) return true;
+    }
+    return false;
+  }
+  async function updateTrends() {
+    const snap = snapshot(), prev = await DB.get('snap');
+    if (prev && differs(prev, snap)) { state.base = prev; await DB.set('base', prev); }
+    await DB.set('snap', snap);
+  }
+  // Returns +1 / -1 / 0 versus the baseline.
+  function trendHour(ts, mode) {
+    const b = state.base && state.base.hours[ts]; if (!b) return 0;
+    const h = state.hours.find(x => x.ts === ts); const cur = h[mode].score, old = mode === 'eyepiece' ? b.e : b.c;
+    return Math.sign(cur - old);
+  }
+  function baseSameNight(now) {
+    if (!state.base) return false;
+    const ns = S.nightSummary(state.hours, now, 'eyepiece');
+    return ns && state.base.nightStart === ns.night[0].ts;
+  }
+  const arrow = d => d > 0 ? '<i class="tr up">▲</i>' : d < 0 ? '<i class="tr dn">▼</i>' : '';
+
   // ---------- location ----------
   function locate() {
     return new Promise((res, rej) => {
@@ -255,12 +330,21 @@
       }, e => rej(new Error(e.message || 'Location permission denied')), { enableHighAccuracy: false, timeout: 15000, maximumAge: 3600e3 });
     });
   }
-  async function setLoc(loc) { state.loc = loc; await DB.set('loc', loc); await DB.del('lastData'); state.data = null; state.hours = null; await refresh(); }
+  async function setLoc(loc) {
+    state.loc = loc; await DB.set('loc', loc);
+    await DB.del('lastData'); await DB.del('snap'); await DB.del('base'); // trends don't carry across locations
+    state.data = null; state.hours = null; state.base = null; await refresh();
+  }
 
   // ---------- rendering: home ----------
+  function renderTop() {
+    $('top-sub').innerHTML = state.loading
+      ? `Updating… ${Math.round((Date.now() - state.loadStart) / 1000)} s`
+      : state.data ? 'Updated ' + ago(state.data.fetchedAt) : '';
+  }
   function render() {
     const home = $('home');
-    $('top-sub').innerHTML = state.loading ? 'Updating…' : state.data ? 'Updated ' + ago(state.data.fetchedAt) : '';
+    renderTop();
     if (!state.loc) {
       home.innerHTML = `<div class="card"><h2>Welcome</h2>
         <p style="margin-bottom:10px">Sky Score rates tonight for your telescope, for the eyepiece and the camera.</p>
@@ -292,12 +376,14 @@
     const ng = S.nextGood(state.hours, now, mode, thr);
     const name = mode === 'eyepiece' ? '👁 Eyepiece' : '📷 Camera';
     if (!ns) return `<div class="tile"><div class="lbl">${name}</div><div class="big">–</div></div>`;
-    const inNight = ns.night[0].ts <= now;
-    const win = `${inNight ? 'Tonight' : 'Tonight'} best ${hourLabel(ns.startTs)}–${hourLabel(ns.endTs)}`;
+    const win = `Tonight best ${hourLabel(ns.startTs)}–${hourLabel(ns.endTs)}`;
     const next = ng ? (ng.ts <= now ? `Good now (${ng[mode].score})` : `Next ${thr}+: ${dayHour(ng.ts)} (${ng[mode].score})`) : `No ${thr}+ hour in the next 2 days`;
+    const old = baseSameNight(now) ? state.base.night[mode] : null;
+    const trend = old != null && old !== ns.score
+      ? `<span class="ttrend ${ns.score > old ? 'up' : 'dn'}">${ns.score > old ? '▲' : '▼'} from ${old}</span>` : '';
     return `<button class="tile b-${ns.color}" data-hour="${ns.bestHour.ts}" data-mode="${mode}">
       <div class="lbl">${name}</div>
-      <div class="big c-${ns.color}">${ns.score}<small>/10</small></div>
+      <div class="big c-${ns.color}">${ns.score}<small>/10</small>${trend}</div>
       <div class="win">${win}</div>
       <div class="next">${next}</div>
       <div class="tap">Tap for details ›</div></button>`;
@@ -314,19 +400,24 @@
       for (const [mode, row] of [['eyepiece', 2], ['camera', 3]]) {
         const s = h[mode];
         const cls = `cell bg-${s.color}${isDay ? ' day' : ''}${h.ts === curHour ? ' now' : ''}`;
-        const cell = `<button class="${cls}" style="grid-column:${i + 1};grid-row:${row}" data-hour="${h.ts}" data-mode="${mode}" aria-label="${dayHour(h.ts)} ${mode} ${s.score}">${s.score}</button>`;
+        const cell = `<button class="${cls}" style="grid-column:${i + 1};grid-row:${row}" data-hour="${h.ts}" data-mode="${mode}" aria-label="${dayHour(h.ts)} ${mode} ${s.score}">${s.score}${arrow(trendHour(h.ts, mode))}</button>`;
         if (mode === 'eyepiece') eye += cell; else cam += cell;
       }
     });
     return `<div class="card"><h2>Next 48 hours (tap an hour)</h2>
       <div class="strip-outer"><div class="rowlbl"><div></div><div>👁</div><div>📷</div></div>
       <div class="strip-wrap"><div class="strip">${heads}${eye}${cam}</div></div></div>
-      <div class="strip-legend"><span><b class="c-green">■</b> 7–10 good</span><span><b class="c-yellow">■</b> 4–6 fair</span><span><b class="c-red">■</b> 1–3 poor</span><span>faded = daylight/twilight</span></div></div>`;
+      <div class="strip-legend"><span><b class="c-green">■</b> 7–10 good</span><span><b class="c-yellow">■</b> 4–6 fair</span><span><b class="c-red">■</b> 1–3 poor</span><span>faded = daylight/twilight</span>
+      ${state.base ? `<span>▲▼ = changed since the ${timeLabel(state.base.at / 1000)} update</span>` : ''}</div></div>`;
   }
 
   function targetsHtml(now) {
     const list = S.targetRatings(state.hours, now);
+    const sameNight = baseSameNight(now);
     const rows = list.map(t => {
+      const old = sameNight && state.base.stars[t.body] != null ? state.base.stars[t.body] : null;
+      const starTrend = old != null && old !== t.stars
+        ? `<span class="ttrend ${t.stars > old ? 'up' : 'dn'}">${t.stars > old ? '▲' : '▼'}</span>` : '';
       let info, stars;
       if (!t.up) { info = 'Not up tonight'; stars = ''; }
       else if (t.clouded) { info = 'Up, but clouded out'; stars = '<span class="c-red">☁︎</span>'; }
@@ -337,7 +428,7 @@
       }
       if (t.body === 'Moon' && t.moonIllum != null) info += ` · ${t.moonIllum}% lit`;
       const faint = (t.body === 'Uranus' || t.body === 'Neptune') ? ' <span class="muted">(faint)</span>' : '';
-      return `<div class="trow${t.up ? '' : ' off'}"><span class="nm">${t.body}${faint}</span><span class="info">${info}</span><span class="stars">${stars}</span></div>`;
+      return `<div class="trow${t.up ? '' : ' off'}"><span class="nm">${t.body}${faint}</span><span class="info">${info}</span><span class="stars">${stars}${starTrend}</span></div>`;
     }).join('');
     return `<div class="card"><h2>What's up tonight</h2><div class="targets">${rows}</div></div>`;
   }
@@ -350,8 +441,10 @@
     const h = state.hours[i]; if (!h) return;
     const s = h[mode];
     $('detail-title').textContent = dayHour(ts);
-    let html = `<div class="seg"><button data-m="eyepiece" class="${mode === 'eyepiece' ? 'on' : ''}">👁 Eyepiece ${h.eyepiece.score}</button>
-      <button data-m="camera" class="${mode === 'camera' ? 'on' : ''}">📷 Camera ${h.camera.score}</button></div>`;
+    const was = m => { const b = state.base && state.base.hours[ts]; if (!b) return ''; const o = m === 'eyepiece' ? b.e : b.c;
+      return o !== h[m].score ? ` <span class="ttrend ${h[m].score > o ? 'up' : 'dn'}">${h[m].score > o ? '▲' : '▼'} was ${o}</span>` : ''; };
+    let html = `<div class="seg"><button data-m="eyepiece" class="${mode === 'eyepiece' ? 'on' : ''}">👁 Eyepiece ${h.eyepiece.score}${was('eyepiece')}</button>
+      <button data-m="camera" class="${mode === 'camera' ? 'on' : ''}">📷 Camera ${h.camera.score}${was('camera')}</button></div>`;
     html += `<div class="dhead"><div class="sc bg-${s.color}">${s.score}</div><div><div class="t">${dayHour(ts)}</div>
       <div class="s">${s.bestTarget ? 'Best target: ' + s.bestTarget + ' ' + Math.round(h.targets[s.bestTarget].alt) + '°' : 'No bright target up'} · confidence ${s.confidence}</div></div></div>`;
     html += '<div class="card"><h2>What set the score</h2>' + s.factors.map(f => {
@@ -414,7 +507,7 @@
       const v = Math.max(2, Math.min(10, parseInt($('set-thr').value, 10) || 6));
       state.settings.threshold = v; await DB.set('settings', state.settings); closeSheet('settings'); render();
     };
-    $('set-clear').onclick = async () => { await DB.clear(); Object.assign(state, { loc: null, data: null, hours: null }); closeSheet('settings'); render(); };
+    $('set-clear').onclick = async () => { await DB.clear(); Object.assign(state, { loc: null, data: null, hours: null, base: null }); closeSheet('settings'); render(); };
   }
   function closeSheet(id) { $(id).classList.remove('open'); }
 
@@ -429,15 +522,25 @@
       state.loc = await DB.get('loc') || null;
       state.settings = Object.assign(state.settings, await DB.get('settings') || {});
       state.data = await DB.get('lastData') || null;
+      state.base = await DB.get('base') || null;
       compute();
+      // First run after upgrading from v1: remember the cached scores so the next update can show arrows.
+      if (state.hours && !(await DB.get('snap'))) await DB.set('snap', snapshot());
     } catch (e) { state.error = 'Storage unavailable: ' + e.message; }
     render();
     if (state.loc && (!state.data || Date.now() - state.data.fetchedAt > 20 * 60e3)) refresh();
   })();
-  // Refresh when the app comes back to the foreground after 20+ minutes.
+  // Coming back to the app: iOS pauses web apps in the background, so a refresh that was running
+  // may be stuck. Restart it, retry a failed one right away, or refresh if the data is 20+ min old.
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible' && state.loc && state.data && Date.now() - state.data.fetchedAt > 20 * 60e3) refresh();
-    else if (document.visibilityState === 'visible') render();
+    if (document.visibilityState !== 'visible' || !state.loc) return;
+    if (state.loading && Date.now() - state.loadStart > 3000) {
+      state.abort && state.abort.abort();
+      state.loading = false; state.abort = null; clearInterval(tick);
+      refresh();
+    } else if (!state.loading && (state.lastFailed || !state.data || Date.now() - state.data.fetchedAt > 20 * 60e3)) {
+      refresh();
+    } else render();
   });
 
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
