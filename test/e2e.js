@@ -99,7 +99,7 @@ function send(method, params = {}, sessionId) {
   const made = await evalJS(`(async()=>{${idb}
     const snap=await idb("readonly",s=>s.get("snap")); const b=JSON.parse(JSON.stringify(snap)); b.at=snap.at-3600e3;
     const ts=Object.keys(b.hours).map(Number).sort((a,c)=>a-c).filter(t=>t>=Date.now()/1000-3600);
-    ts.slice(0,3).forEach(t=>b.hours[t].e=b.hours[t].e-1); ts.slice(3,6).forEach(t=>b.hours[t].c=b.hours[t].c+1);
+    ts.filter(t=>b.hours[t].e>=2).slice(0,3).forEach(t=>b.hours[t].e=b.hours[t].e-1); ts.filter(t=>b.hours[t].c<=9).slice(3,6).forEach(t=>b.hours[t].c=b.hours[t].c+1); /* keep fake baseline within 1–10 */
     b.stars.Saturn=(b.stars.Saturn+1)%4; b.night.eyepiece=b.night.eyepiece+1;
     await idb("readwrite",s=>s.put(b,"base")); return ts.length})()`);
   await S('Page.reload', {});
