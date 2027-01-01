@@ -145,7 +145,7 @@
   <script src="./iss.js"></script>
   <script>
   'use strict';
-  const APP_VERSION = 'sky-score-v3';
+  const APP_VERSION = 'sky-score-v4';
   const S = window.SkyScore;
 
   // ---------- IndexedDB key-value store (shared github.io localStorage is full) ----------
@@ -312,8 +312,8 @@
       const tle = window.SkyISS.parseTLE(state.tle.text);
       const passes = window.SkyISS.predictPasses({ satellite: window.satellite, Astronomy: window.Astronomy, tle,
         lat: state.loc.lat, lon: state.loc.lon, elevM: (state.data && state.data.om.elevation) || 0, startMs: Date.now() - 15 * 60e3, days: 14 });
-      state.iss = { at: Date.now(), epochMs: tle.epochMs, passes: passes.map(p => Object.assign(p, { rating: window.SkyISS.ratePass(p, state.hours, S) })) };
-    } catch (e) { state.iss = { at: Date.now(), passes: [], error: String(e && e.message || e) }; }
+      state.iss = { at: Date.now(), epochMs: tle.epochMs, raw: passes.length, passes: passes.map(p => Object.assign(p, { rating: window.SkyISS.ratePass(p, state.hours, S) })) };
+    } catch (e) { state.iss = { at: Date.now(), passes: [], error: String(e && e.message || e) + (e && e.stack ? ' @ ' + String(e.stack).split(String.fromCharCode(10)).slice(0, 2).join(' / ') : '') }; }
   }
   function issHtml() {
     if (!state.tle) return `<div class="card"><h2>ISS passes</h2><p class="muted">${state.tleError ? 'Orbit data unavailable: ' + esc(state.tleError) : 'Loading orbit data…'}</p></div>`;
@@ -330,8 +330,10 @@
     }).join('');
     const low = all.length - good.length;
     const ageH = (nowMs - state.iss.epochMs) / 3600e3;
+    // Diagnostics when nothing shows (to find a phone-only failure): error, pass counts, orbit data age.
+    const diag = (state.iss.error || !all.length) ? `<p class="muted" style="margin-top:6px;font-size:.7rem">Diagnostics: ${esc(state.iss.error || 'no error')} · computed ${state.iss.raw != null ? state.iss.raw : '–'} passes at ${timeLabel(state.iss.at / 1000)}, ${all.length} upcoming · orbit data epoch ${state.iss.epochMs ? new Date(state.iss.epochMs).toLocaleString() : '–'}, fetched ${ago(state.tle.fetchedAt)}${state.tleError ? ' · last fetch error: ' + esc(state.tleError) : ''} · ${esc(navigator.userAgent.slice(Math.max(0, navigator.userAgent.indexOf('(')), navigator.userAgent.indexOf('(') + 60))}</p>` : '';
     return `<div class="card"><h2>ISS passes (next 2 weeks, tap one)</h2>${rows || '<p class="muted">No good passes in the next 2 weeks.</p>'}
-      <p class="muted" style="margin-top:6px">${low ? low + ' low or faint pass' + (low > 1 ? 'es' : '') + ' hidden. ' : ''}Times after ~5 days can shift a few minutes${ageH > 72 ? '; orbit data is ' + Math.round(ageH / 24) + ' days old' : ''}.</p></div>`;
+      <p class="muted" style="margin-top:6px">${low ? low + ' low or faint pass' + (low > 1 ? 'es' : '') + ' hidden. ' : ''}Times after ~5 days can shift a few minutes${ageH > 72 ? '; orbit data is ' + Math.round(ageH / 24) + ' days old' : ''}.</p>${diag}</div>`;
   }
   const passDay = ms => { const d = new Date(ms), t = new Date(); const dd = Math.round((new Date(d).setHours(0, 0, 0, 0) - new Date(t).setHours(0, 0, 0, 0)) / 864e5);
     return dd === 0 ? 'Today' : dd === 1 ? 'Tomorrow' : d.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' }); };

@@ -37,6 +37,10 @@ function send(method, params = {}, sessionId) {
     const m = JSON.parse(e.data);
     if (m.id && pending.has(m.id)) { const p = pending.get(m.id); pending.delete(m.id); m.error ? p.rej(new Error(m.error.message)) : p.res(m.result); }
     if (m.method === 'Runtime.consoleAPICalled') logs.push(m.params.type + ': ' + m.params.args.map(a => a.value ?? a.description).join(' '));
+    // Serve the saved orbit data instead of calling CelesTrak, which blocks addresses that download too often.
+    if (m.method === 'Fetch.requestPaused') send('Fetch.fulfillRequest', { requestId: m.params.requestId, responseCode: 200,
+      responseHeaders: [{ name: 'Content-Type', value: 'text/plain' }, { name: 'Access-Control-Allow-Origin', value: '*' }],
+      body: Buffer.from(fs.readFileSync(path.join(__dirname, 'fixtures/iss_dec31.tle'))).toString('base64') }, m.sessionId).catch(() => {});
     if (m.method === 'Runtime.exceptionThrown') logs.push('EXCEPTION: ' + (m.params.exceptionDetails.exception?.description || m.params.exceptionDetails.text));
   };
   const origin = `http://localhost:${PORT}`;
@@ -45,6 +49,7 @@ function send(method, params = {}, sessionId) {
   const { sessionId: s } = await send('Target.attachToTarget', { targetId, flatten: true });
   const S = (m, p) => send(m, p, s);
   await S('Runtime.enable'); await S('Page.enable');
+  await S('Fetch.enable', { patterns: [{ urlPattern: '*celestrak.org*' }] });
   await S('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
   await S('Emulation.setGeolocationOverride', TEST_LOC);
   const evalJS = async expr => (await S('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true })).result.value;
@@ -94,6 +99,9 @@ function send(method, params = {}, sessionId) {
   check('ISS card shows passes', issReady && (iss.rows > 0 || /No good passes/.test(iss.text)), JSON.stringify(iss));
   await evalJS('(() => { const c = [...document.querySelectorAll(".card h2")].find(x => /ISS passes/i.test(x.innerText)); c && c.scrollIntoView(); })()');
   await shot('8-iss-card');
+  // Empty list or an error must show the diagnostics line (to debug phone-only failures), then recover.
+  const diag = await evalJS('(() => { const keep = state.iss; state.iss = Object.assign({}, keep, { passes: [], raw: 0, error: "TypeError: test" }); render(); const t = [...document.querySelectorAll(".card")].find(c => /ISS passes/i.test(c.innerText)).innerText; state.iss = keep; render(); return t; })()');
+  check('ISS diagnostics line when empty', /Diagnostics: TypeError: test · computed 0 passes/.test(diag), diag.split(String.fromCharCode(10)).pop().slice(0, 160));
   if (iss.rows > 0) {
     await evalJS('document.querySelector(".irow").click()');
     check('ISS detail opens', await waitFor('document.getElementById("detail").classList.contains("open") && /Where to look/i.test(document.getElementById("detail-body").innerText)'));
